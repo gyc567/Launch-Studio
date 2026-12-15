@@ -1,7 +1,8 @@
 /**
  * 样片媒体事实。
  *
- * ⚠️ 这些数字是**实测值**（ffprobe 2026-12-15 核对 `public/sample/launch-film.mp4`），
+ * ⚠️ 这些数字是**实测值**（ffprobe 2026-12-15 核对 `public/sample/launch-film.mp4`）。
+ * 样片是本机程序化合制的中文短剧《倒转五秒》（30 秒），不是上游的英文模板素材。
  * 不是估计值。渲染机在渲染前会独立 ffprobe 源文件，一旦对不上会报
  * `source_duration_mismatch` 失败 —— 所以这份常量是「快速路径」，
  * 渲染机的复核才是「权威路径」，两者不一致时以渲染机为准并报错。
@@ -12,7 +13,7 @@ export const SAMPLE_MEDIA = {
   film: {
     file: 'launch-film.mp4',
     urlPath: '/sample/launch-film.mp4',
-    durationSec: 15.0,
+    durationSec: 30.0,
     width: 1280,
     height: 720,
     fps: 24,
@@ -24,13 +25,13 @@ export const SAMPLE_MEDIA = {
   captions: {
     file: 'captions.vtt',
     urlPath: '/sample/captions.vtt',
-    cueCount: 3,
+    cueCount: 12,
   },
   /** 配音 */
   voice: {
     file: 'voiceover.mp3',
     urlPath: '/sample/voiceover.mp3',
-    durationSec: 15.0,
+    durationSec: 28.3,
   },
   /** 文案 */
   copy: {

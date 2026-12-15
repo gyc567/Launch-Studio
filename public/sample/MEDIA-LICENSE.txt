@@ -1,14 +1,40 @@
-Focal Arc campaign media
+《倒转五秒》样片素材 —— 授权说明
+================================
 
-Focal Arc is a fictional product invented for this sample. The poster, visuals,
-copy, subtitle text, composition and edit were created for this project.
-Copyright (c) 2026 A7s AI. Original contributions to this sample are dedicated
-under CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/.
+一、素材来源
+本目录下的样片素材全部由本项目**程序化合成**（programmatically generated），
+不含任何第三方素材、音乐、录音、字体二进制或图库图片：
 
-The English synthetic narration was rendered offline using Piper's
-en_US-ljspeech-medium voice. Its model card identifies the training dataset as
-public domain: https://keithito.com/LJ-Speech-Dataset/
-Model card:
-https://huggingface.co/rhasspy/piper-voices/blob/v1.0.0/en/en_US/ljspeech/medium/MODEL_CARD
+  * 画面（launch-film.mp4 / launch-film-no-music.mp4 / poster.jpg）
+    为 Python + Pillow 渲染的原创设计感图形：程序绘制的几何剪影、霓虹渐变、
+    雨丝与地面倒影，以及排版后的中文字幕文字。不含任何实拍素材或人物肖像。
 
-No voice model, font binaries, stock footage or third-party music are included.
+  * 旁白（voiceover.mp3 及成片音轨中的人声）
+    由 macOS 内置系统文本转语音引擎合成：
+    `say -v Tingting`（zh_CN）。使用系统已安装的语音，不包含任何第三方声纹模型。
+
+  * 背景音乐（仅 launch-film.mp4 中）
+    由 ffmpeg 的 lavfi 滤镜实时合成：brown noise 雨声、低频 drone 正弦、
+    心跳双拍脉冲。全部为程序生成的波形，不含任何采样素材或版权曲库。
+
+  * 字幕（captions.vtt）与文案（launch-copy.txt）
+    均为本项目原创中文文本。
+
+二、字体
+渲染时仅**引用**操作系统已安装的 /System/Library/Fonts/Hiragino Sans GB.ttc
+（Hiragino Sans GB W3 / W6）。字体文件不随本样片包分发，渲染产物中不嵌入
+任何字体轮廓数据；如需复现，请使用同类开源中文字体替换。
+
+三、权利
+本样片的原创贡献（构图、图形、文案、剪辑、合成配方）由本项目作者创作，
+以 CC0 1.0 Universal 释出，可自由商用、修改、再分发，无需署名。
+https://creativecommons.org/publicdomain/zero/1.0/
+
+四、AIGC 生成内容声明
+本样片属于**人工智能生成内容（AIGC）**：画面由程序渲染生成，旁白由系统 TTS
+算法合成，配乐由信号合成生成。内容不描绘真实人物、不涉及真实个人隐私、
+不包含任何真实事件或机构。片中「倒转五秒」为虚构设定，仅用于产品演示。
+
+五、免责声明
+本素材按「现状」提供，不对任何用途作担保；使用者应自行确保其使用方式
+符合所在司法辖区的法规与平台规范。

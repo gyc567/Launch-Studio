@@ -63,7 +63,7 @@ export interface PlatformPreset {
   minSec: number
   /** 推荐上限（秒） */
   recMaxSec: number
-  /** 一次最多导出几条 */
+  /** 一次最多导出几条（2026-12-15 用户定：2 条 —— 完整版 + 爆点版） */
   maxClips: number
   subtitle: SubtitleStyle
   cover: CoverStyle
@@ -99,7 +99,7 @@ export const PLATFORM_PRESETS: Record<ClipPlatform, PlatformPreset> = {
     layout: 'blur',
     minSec: 15,
     recMaxSec: 90,
-    maxClips: 3,
+    maxClips: 2,
     subtitle: {
       fontSize: 82,
       strokeWidth: 5,
@@ -125,7 +125,7 @@ export const PLATFORM_PRESETS: Record<ClipPlatform, PlatformPreset> = {
     layout: 'blur',
     minSec: 15,
     recMaxSec: 90,
-    maxClips: 3,
+    maxClips: 2,
     subtitle: {
       fontSize: 82,
       strokeWidth: 5,

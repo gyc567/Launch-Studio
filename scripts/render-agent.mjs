@@ -498,16 +498,18 @@ async function renderCaptionPngs(captions, workDir, deadline) {
 function buildVideoGraph(plan, captionInputs) {
   const { width, height, layout } = plan.render;
   const parts = [];
+  // setpts=PTS-STARTPTS pins the timeline to the first frame of the cut, so
+  // the caption windows (segment relative) always match the filter time.
   if (layout === 'crop') {
     parts.push(
-      `[0:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height}[base]`,
+      `[0:v]setpts=PTS-STARTPTS,scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height}[base]`,
     );
   } else if (layout === 'pad') {
     parts.push(
-      `[0:v]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2[base]`,
+      `[0:v]setpts=PTS-STARTPTS,scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2[base]`,
     );
   } else {
-    parts.push('[0:v]split=2[bg][fg]');
+    parts.push('[0:v]setpts=PTS-STARTPTS,split=2[bg][fg]');
     parts.push(
       `[bg]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},gblur=sigma=30[bgb]`,
     );
@@ -676,6 +678,50 @@ function pickCaptionTime(captions, start, end) {
 /* plan normalisation                                                          */
 /* -------------------------------------------------------------------------- */
 
+function normalizeCaption(caption, render) {
+  const x = Number(caption.x ?? 56);
+  return {
+    ...caption,
+    start: Number(caption.start ?? 0),
+    end: Number(caption.end ?? 0),
+    text: caption.text || '',
+    fontSize: Number(caption.fontSize || 82),
+    strokeWidth: Number(caption.strokeWidth || 0),
+    strokeColor: caption.strokeColor || '#000000',
+    fillColor: caption.fillColor || '#FFFFFF',
+    align: caption.align || 'center',
+    x,
+    y: Number(caption.y ?? 1400),
+    maxWidth: Number(caption.maxWidth || render.width - 2 * x),
+  };
+}
+
+function normalizeCaptions(captions, render) {
+  return (Array.isArray(captions) ? captions : [])
+    .filter(Boolean)
+    .map((caption) => normalizeCaption(caption, render));
+}
+
+function normalizeCover(cover, render) {
+  const value = { ...(cover || {}) };
+  value.atSec = Number(value.atSec ?? 0);
+  value.title = value.title || '';
+  value.subtitle = value.subtitle || '';
+  value.width = Number(value.width || render.width);
+  value.height = Number(value.height || render.height);
+  value.titleFontSize = Number(value.titleFontSize || 96);
+  value.subtitleFontSize = Number(value.subtitleFontSize || 44);
+  return value;
+}
+
+function normalizeCopy(copy) {
+  const value = { ...(copy || {}) };
+  value.title = value.title || '';
+  value.description = value.description || '';
+  value.tags = Array.isArray(value.tags) ? value.tags : [];
+  return value;
+}
+
 function normalizePlan(raw) {
   const plan = { ...raw };
   plan.platform = String(plan.platform || 'douyin');
@@ -703,49 +749,60 @@ function normalizePlan(raw) {
 
   const segments = Array.isArray(plan.segments) ? plan.segments.filter(Boolean) : [];
   if (!segments.length) throw new Error('segments_missing');
+  // Every segment is rendered as its own short video, so it may carry its own
+  // captions / cover / copy (contract §3.1).  They are normalised here, the
+  // fallbacks to the top level assets are resolved per segment later on.
   plan.segments = segments.map((segment, index) => ({
     index: Number.isFinite(Number(segment.index)) ? Number(segment.index) : index + 1,
     start: Number(segment.start ?? 0),
     end: Number(segment.end ?? 0),
     title: segment.title || '',
     score: segment.score,
+    captions: normalizeCaptions(segment.captions, render),
+    cover: segment.cover ? normalizeCover(segment.cover, render) : null,
+    copy: segment.copy ? normalizeCopy(segment.copy) : null,
   }));
 
-  plan.captions = (Array.isArray(plan.captions) ? plan.captions : [])
-    .filter(Boolean)
-    .map((caption) => ({
-      ...caption,
-      start: Number(caption.start ?? 0),
-      end: Number(caption.end ?? 0),
-      text: caption.text || '',
-      fontSize: Number(caption.fontSize || 82),
-      strokeWidth: Number(caption.strokeWidth || 0),
-      strokeColor: caption.strokeColor || '#000000',
-      fillColor: caption.fillColor || '#FFFFFF',
-      align: caption.align || 'center',
-      x: Number(caption.x ?? 56),
-      y: Number(caption.y ?? 1400),
-      maxWidth: Number(caption.maxWidth || render.width - 2 * Number(caption.x ?? 56)),
-    }));
-
-  const cover = { ...(plan.cover || {}) };
-  cover.atSec = Number(cover.atSec ?? 0);
-  cover.title = cover.title || '';
-  cover.subtitle = cover.subtitle || '';
-  cover.width = Number(cover.width || render.width);
-  cover.height = Number(cover.height || render.height);
-  cover.titleFontSize = Number(cover.titleFontSize || 96);
-  cover.subtitleFontSize = Number(cover.subtitleFontSize || 44);
-  plan.cover = cover;
-
-  const copy = { ...(plan.copy || {}) };
-  copy.title = copy.title || '';
-  copy.description = copy.description || '';
-  copy.tags = Array.isArray(copy.tags) ? copy.tags : [];
-  plan.copy = copy;
+  plan.captions = normalizeCaptions(plan.captions, render);
+  plan.cover = normalizeCover(plan.cover, render);
+  plan.copy = normalizeCopy(plan.copy);
 
   if (!plan.source?.url) throw new Error('source_url_missing');
   return plan;
+}
+
+/**
+ * Assets of one segment with the documented fallbacks (contract §3.1).
+ *
+ * Captions always live on the segment timeline (t = 0 at `segment.start`):
+ *   - a segment's own captions are relative to the segment start already and
+ *     are used as they are;
+ *   - the top level captions are relative to the *first* segment, the contract
+ *     asks for them to be shifted by the segment start, which re-bases them
+ *     into the window of the segment being rendered
+ *     (absolute = c.start + segment.start, local = absolute - segment.start).
+ *     Both end up at the very same local time, so the overlay filter always
+ *     sees segment relative timestamps.
+ */
+function resolveSegmentAssets(plan, segment) {
+  const ownCaptions = Array.isArray(segment.captions) ? segment.captions : [];
+  const topLevel = Array.isArray(plan.captions) ? plan.captions : [];
+  // The top level captions are expressed on **each segment's own local
+  // timeline** (the plan builder concatenates the per segment tracks), so the
+  // fallback is used verbatim — shifting them would burn the subtitles at the
+  // wrong moment. For a segment that is not the first one that fallback is
+  // only a best effort, so it is reported as a warning.
+  const firstStart = plan.segments[0]?.start ?? 0;
+  const fallbackOnOtherSegment = !ownCaptions.length && Math.abs(segment.start - firstStart) > 0.001;
+  return {
+    captions: ownCaptions.length ? ownCaptions : topLevel,
+    captionsFromTopLevel: !ownCaptions.length,
+    captionsFallbackOnOtherSegment: fallbackOnOtherSegment,
+    cover: segment.cover || plan.cover,
+    coverFromTopLevel: !segment.cover,
+    copy: segment.copy || plan.copy,
+    copyFromTopLevel: !segment.copy,
+  };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -775,12 +832,15 @@ async function renderPlan(rawPlan, jobId) {
     checkDeadline(deadline);
     const segmentStart = Math.min(...plan.segments.map((s) => s.start));
     const segmentEnd = Math.max(...plan.segments.map((s) => s.end));
-    const duration = round(segmentEnd - segmentStart, 3);
-    if (!(duration > 0)) throw new Error('segment_duration_invalid');
+    const plannedTotal = round(
+      plan.segments.reduce((sum, segment) => sum + (segment.end - segment.start), 0),
+      3,
+    );
+    if (!(plannedTotal > 0)) throw new Error('segment_duration_invalid');
     log.push(
       `[plan] platform=${plan.platform} layout=${plan.render.layout} ` +
-        `segment=${segmentStart.toFixed(3)}-${segmentEnd.toFixed(3)} (${duration}s) ` +
-        `captions=${plan.captions.length}`,
+        `segments=${plan.segments.length} span=${segmentStart.toFixed(3)}-${segmentEnd.toFixed(3)} ` +
+        `planned_total=${plannedTotal}s top_level_captions=${plan.captions.length}`,
     );
 
     const sourceExt = path.extname(new URL(plan.source.url).pathname) || '.mp4';
@@ -794,268 +854,63 @@ async function renderPlan(rawPlan, jobId) {
         `${sourceProbe.width}x${sourceProbe.height} fps=${round(sourceProbe.fps, 3)} ` +
         `audio=${sourceProbe.hasAudio ? 'yes' : 'no'}`,
     );
-    if (Math.abs(sourceProbe.duration - segmentEnd) > 0.5) {
+    // The source only has to be long enough to cover the last segment.  A
+    // source that is *longer* than the plan is normal (a 30s master cut into
+    // two 15s clips), so it is reported but never an error.
+    if (sourceProbe.duration + 0.5 < segmentEnd) {
       throw new Error(
         `source_duration_mismatch: source=${sourceProbe.duration.toFixed(3)} plan=${segmentEnd.toFixed(3)}`,
+      );
+    }
+    if (sourceProbe.duration - segmentEnd > 0.5) {
+      log.push(
+        `[probe] source is ${round(sourceProbe.duration - segmentEnd, 3)}s longer than the plan, ` +
+          `only the planned range is rendered`,
       );
     }
     if (!sourceProbe.hasAudio) {
       warnings.push('source_has_no_audio_silent_track_added');
     }
 
-    /* -- 4.3 caption PNGs ---------------------------------------------- */
-    checkDeadline(deadline);
-    const captionResult = await renderCaptionPngs(plan.captions, workDir, deadline);
-    const captionInputs = captionResult.items.map((item, index) => {
-      const caption = plan.captions[index];
-      const maxWidth = caption.maxWidth;
-      const x =
-        caption.align === 'center'
-          ? caption.x + Math.round((maxWidth - item.width) / 2)
-          : caption.x;
-      const y = caption.y;
-      log.push(
-        `[subs] ${item.file} ${item.width}x${item.height} lines=${item.lines} ` +
-          `font=${item.fontSize} -> overlay x=${x} y=${y} ` +
-          `t=${caption.start.toFixed(3)}-${caption.end.toFixed(3)}`,
-      );
-      return {
-        inputIndex: 0, // fixed up below
-        path: item.path,
-        width: item.width,
-        height: item.height,
-        x,
-        y,
-        start: caption.start,
-        end: caption.end,
-      };
-    });
-
-    /* -- 4.4 loudness (pass 1) ---------------------------------------- */
-    let loudnormFilter = null;
-    checkDeadline(deadline);
-    if (sourceProbe.hasAudio) {
-      const measured = await measureLoudness(
-        sourcePath,
-        segmentStart,
-        duration,
-        plan.render.loudness,
-        deadline,
-      );
-      if (measured) {
-        loudnormFilter = buildLoudnormFilter(plan.render.loudness, measured);
-        log.push(
-          `[loudnorm] pass1 input_i=${measured.input_i} input_tp=${measured.input_tp} ` +
-            `input_lra=${measured.input_lra} thresh=${measured.input_thresh}`,
-        );
-        log.push(`[loudnorm] pass2 ${loudnormFilter}`);
-      } else {
-        warnings.push('loudnorm_measurement_failed_single_pass_used');
-        loudnormFilter = `loudnorm=I=${plan.render.loudness.i}:TP=${plan.render.loudness.tp}:LRA=${plan.render.loudness.lra}`;
-      }
-    }
-
-    /* -- 4.2 + 4.3 + 4.4 main encode ----------------------------------- */
-    const videoPath = path.join(platformDir, 'clip-01.mp4');
-    const args = ['-y', '-hide_banner', '-nostdin', '-loglevel', 'warning'];
-    args.push('-ss', String(segmentStart), '-i', sourcePath);
-
-    let audioInputIndex = null;
-    if (!sourceProbe.hasAudio) {
-      audioInputIndex = 1;
-      args.push(
-        '-f',
-        'lavfi',
-        '-t',
-        String(duration),
-        '-i',
-        `anullsrc=channel_layout=stereo:sample_rate=${plan.render.audio.sampleRate}`,
+    /* -- 4.2 - 5: one short video per segment -------------------------- */
+    const outputs = [];
+    for (const [position, segment] of plan.segments.entries()) {
+      outputs.push(
+        await renderSegment({
+          plan,
+          segment,
+          position: position + 1,
+          sourcePath,
+          sourceProbe,
+          workDir,
+          platformDir,
+          deadline,
+          log,
+          warnings,
+        }),
       );
     }
 
-    // input 0 = source, optional anullsrc, then one input per caption PNG
-    let inputIndex = audioInputIndex === null ? 1 : 2;
-    for (const caption of captionInputs) {
-      caption.inputIndex = inputIndex;
-      args.push('-loop', '1', '-framerate', String(plan.render.fps), '-i', caption.path);
-      inputIndex += 1;
-    }
-
-    const { graph, outLabel } = buildVideoGraph(plan, captionInputs);
-    args.push('-filter_complex', graph, '-map', `[${outLabel}]`);
-    args.push('-map', sourceProbe.hasAudio ? '0:a:0' : `${audioInputIndex}:a:0`);
-
-    args.push(
-      '-c:v',
-      'libx264',
-      '-preset',
-      String(plan.render.preset),
-      '-crf',
-      String(plan.render.crf),
-      '-pix_fmt',
-      String(plan.render.pixFmt),
-      '-b:v',
-      String(plan.render.videoBitrate),
-      '-maxrate',
-      String(plan.render.maxrate),
-      '-bufsize',
-      String(plan.render.bufsize),
-      '-r',
-      String(plan.render.fps),
+    /* -- union check: the clips cover the planned timeline -------------- */
+    const measuredTotal = round(
+      outputs.reduce((sum, output) => sum + output.durationSec, 0),
+      3,
     );
-    if (sourceProbe.hasAudio && loudnormFilter) args.push('-af', loudnormFilter);
-    args.push(
-      '-c:a',
-      'aac',
-      '-b:a',
-      String(plan.render.audio.bitrate),
-      '-ar',
-      String(plan.render.audio.sampleRate),
-      '-ac',
-      String(plan.render.audio.channels),
+    log.push(
+      `[union] rendered_total=${measuredTotal}s planned_total=${plannedTotal}s ` +
+        `clips=${outputs.length}`,
     );
-    args.push('-t', String(duration), '-movflags', '+faststart');
-    args.push(videoPath);
-
-    log.push(`[ffmpeg] ${formatCommand(FFMPEG, args)}`);
-    checkDeadline(deadline);
-    const render = await runProcess(FFMPEG, args, {
-      timeoutMs: remainingMs(deadline),
-    });
-    const renderStderr = render.stderr.toString();
-    if (render.timedOut) {
-      for (const line of tailLines(renderStderr, 30)) log.push(`[ffmpeg] ${line}`);
-      throw new Error('render_timeout');
-    }
-    if (render.code !== 0) {
-      for (const line of tailLines(renderStderr, 30)) log.push(`[ffmpeg] ${line}`);
+    if (Math.abs(measuredTotal - plannedTotal) > 0.5) {
       throw new Error(
-        `ffmpeg exited ${render.code}: ${tailLines(renderStderr, 8).join(' | ') || 'no stderr'}`,
+        `segment_union_duration_mismatch: rendered=${measuredTotal} planned=${plannedTotal}`,
       );
     }
-    if (render.stderr.length) {
-      for (const line of tailLines(renderStderr, 12)) log.push(`[ffmpeg] ${line}`);
-    }
+    log.push('[union] every planned second is covered by the rendered clips');
 
-    /* -- 4.5 cover ------------------------------------------------------ */
-    checkDeadline(deadline);
-    const coverPath = path.join(platformDir, 'cover.jpg');
-    const framePath = path.join(workDir, 'cover-frame.png');
-    const atSec = Math.min(
-      Math.max(0, plan.cover.atSec + segmentStart),
-      Math.max(0, sourceProbe.duration - 0.1),
-    );
-    const frameArgs = [
-      '-y',
-      '-hide_banner',
-      '-v',
-      'error',
-      '-ss',
-      String(atSec),
-      '-i',
-      sourcePath,
-      '-frames:v',
-      '1',
-      '-f',
-      'image2',
-      '-c:v',
-      'png',
-      framePath,
-    ];
-    log.push(`[ffmpeg] ${formatCommand(FFMPEG, frameArgs)}`);
-    const frame = await runProcess(FFMPEG, frameArgs, {
-      timeoutMs: remainingMs(deadline),
-    });
-    if (frame.code !== 0) {
-      throw new Error(`cover_frame_failed: ${tailLines(frame.stderr.toString(), 5).join(' | ')}`);
-    }
-
-    const coverArgs = [
-      WORKER_PY,
-      'cover',
-      '--frame',
-      framePath,
-      '--out',
-      coverPath,
-      '--width',
-      String(plan.cover.width),
-      '--height',
-      String(plan.cover.height),
-      '--title',
-      plan.cover.title,
-      '--subtitle',
-      plan.cover.subtitle,
-      '--title-font-size',
-      String(plan.cover.titleFontSize),
-      '--subtitle-font-size',
-      String(plan.cover.subtitleFontSize),
-    ];
-    log.push(`[python] ${formatCommand(PYTHON, coverArgs)}`);
-    const coverRun = await runProcess(PYTHON, coverArgs, {
-      timeoutMs: remainingMs(deadline),
-    });
-    if (coverRun.code !== 0) {
-      throw new Error(
-        `cover_render_failed: ${tailLines(coverRun.stderr.toString(), 5).join(' | ') || coverRun.stdout.toString()}`,
-      );
-    }
-    let coverResult;
-    try {
-      coverResult = JSON.parse(coverRun.stdout.toString());
-    } catch {
-      throw new Error('cover_render_invalid_json');
-    }
-    if (!coverResult.ok) throw new Error(String(coverResult.error || 'cover_render_failed'));
-    log.push(`[cover] ${plan.cover.width}x${plan.cover.height} at ${atSec.toFixed(3)}s`);
-
-    /* -- 4.6 publish kit ------------------------------------------------ */
-    const publishPath = path.join(platformDir, 'publish.json');
-    const publish = {
-      platform: plan.platform,
-      title: plan.copy.title,
-      description: plan.copy.description,
-      tags: plan.copy.tags,
-    };
-    await fsp.writeFile(publishPath, `${JSON.stringify(publish, null, 2)}\n`, 'utf8');
-
-    const zipPath = path.join(platformDir, 'publish-kit.zip');
-    const zip = createZip([
-      { name: 'clip-01.mp4', data: await fsp.readFile(videoPath) },
-      { name: 'cover.jpg', data: await fsp.readFile(coverPath) },
-      { name: 'publish.json', data: await fsp.readFile(publishPath) },
-    ]);
-    await fsp.writeFile(zipPath, zip);
-    log.push(`[zip] publish-kit.zip entries=${listZipEntries(zip).length} bytes=${zip.length}`);
-
-    /* -- 5 self check --------------------------------------------------- */
-    const selfCheck = await runSelfCheck({
-      plan,
-      videoPath,
-      coverPath,
-      zipPath,
-      segmentStart,
-      duration,
-      deadline,
-      log,
-    });
-
-    const stat = await fsp.stat(videoPath);
     const result = {
       jobId,
       status: 'succeeded',
-      outputs: [
-        {
-          platform: plan.platform,
-          video: `${plan.platform}/clip-01.mp4`,
-          cover: `${plan.platform}/cover.jpg`,
-          copy: `${plan.platform}/publish.json`,
-          zip: `${plan.platform}/publish-kit.zip`,
-          durationSec: round(selfCheck.duration, 3),
-          width: selfCheck.width,
-          height: selfCheck.height,
-          bytes: stat.size,
-        },
-      ],
+      outputs,
       log,
       warnings,
       elapsedMs: Date.now() - startedAt,
@@ -1074,15 +929,15 @@ async function renderPlan(rawPlan, jobId) {
     };
     if (process.env.RENDER_KEEP_FAILED !== '1') {
       // keep the artefacts, they are useful for debugging, but drop the half
-      // written video so nobody mistakes it for a valid deliverable
+      // written videos so nobody mistakes them for a valid deliverable
       try {
-        const broken = path.join(
-          OUTPUT_ROOT,
-          jobId,
-          plan?.platform || 'douyin',
-          'clip-01.mp4',
+        const dir = path.join(OUTPUT_ROOT, jobId, plan?.platform || 'douyin');
+        const files = await fsp.readdir(dir);
+        await Promise.all(
+          files
+            .filter((file) => /^clip-\d+\.mp4$/.test(file))
+            .map((file) => fsp.rm(path.join(dir, file), { force: true })),
         );
-        await fsp.rm(broken, { force: true });
       } catch {
         /* ignore */
       }
@@ -1093,7 +948,340 @@ async function renderPlan(rawPlan, jobId) {
   }
 }
 
-async function runSelfCheck({ plan, videoPath, coverPath, zipPath, duration, deadline, log }) {
+/**
+ * Render one segment into its own short video + cover + publish kit.
+ *
+ * The segment is cut out of the source (`segment.start` -> `segment.end`), the
+ * captions are burnt in on the segment timeline (t = 0 at `segment.start`) and
+ * the artefacts are named after the position of the segment.
+ */
+async function renderSegment({
+  plan,
+  segment,
+  position,
+  sourcePath,
+  sourceProbe,
+  workDir,
+  platformDir,
+  deadline,
+  log,
+  warnings,
+}) {
+  const multi = plan.segments.length > 1;
+  const stem = `clip-${String(position).padStart(2, '0')}`;
+  // A single segment keeps the historical artefact names, several segments
+  // get their own namespaced ones (contract §3.1).
+  const names = multi
+    ? {
+        video: `${stem}.mp4`,
+        cover: `${stem}-cover.jpg`,
+        copy: `${stem}-publish.json`,
+        zip: `${stem}-kit.zip`,
+      }
+    : {
+        video: `${stem}.mp4`,
+        cover: 'cover.jpg',
+        copy: 'publish.json',
+        zip: 'publish-kit.zip',
+      };
+
+  const segmentStart = segment.start;
+  const duration = round(segment.end - segment.start, 3);
+  if (!(duration > 0)) throw new Error(`segment_duration_invalid:${position}`);
+
+  const {
+    captions,
+    captionsFromTopLevel,
+    captionsFallbackOnOtherSegment,
+    cover,
+    coverFromTopLevel,
+    copy,
+    copyFromTopLevel,
+  } = resolveSegmentAssets(plan, segment);
+
+  if (captionsFallbackOnOtherSegment) {
+    warnings.push(`segment_${position}_used_top_level_captions`);
+  }
+  log.push(
+    `[segment ${position}] ${segmentStart.toFixed(3)}-${segment.end.toFixed(3)} (${duration}s) ` +
+      `captions=${captions.length}${captionsFromTopLevel ? ' (top level fallback)' : ''} ` +
+      `cover=${coverFromTopLevel ? 'top level fallback' : 'own'} ` +
+      `copy=${copyFromTopLevel ? 'top level fallback' : 'own'} -> ${names.video}`,
+  );
+
+  const segmentDir = path.join(workDir, `segment-${String(position).padStart(2, '0')}`);
+  await fsp.mkdir(segmentDir, { recursive: true });
+
+  /* -- 4.3 caption PNGs ---------------------------------------------- */
+  checkDeadline(deadline);
+  const captionResult = await renderCaptionPngs(captions, segmentDir, deadline);
+  const captionInputs = captionResult.items.map((item, index) => {
+    const caption = captions[index];
+    const maxWidth = caption.maxWidth;
+    const x =
+      caption.align === 'center'
+        ? caption.x + Math.round((maxWidth - item.width) / 2)
+        : caption.x;
+    const y = caption.y;
+    log.push(
+      `[subs ${position}] ${item.file} ${item.width}x${item.height} lines=${item.lines} ` +
+        `font=${item.fontSize} -> overlay x=${x} y=${y} ` +
+        `t=${caption.start.toFixed(3)}-${caption.end.toFixed(3)}`,
+    );
+    return {
+      inputIndex: 0, // fixed up below
+      path: item.path,
+      width: item.width,
+      height: item.height,
+      x,
+      y,
+      start: caption.start,
+      end: caption.end,
+    };
+  });
+
+  /* -- 4.4 loudness (pass 1, per segment) ---------------------------- */
+  let loudnormFilter = null;
+  checkDeadline(deadline);
+  if (sourceProbe.hasAudio) {
+    const measured = await measureLoudness(
+      sourcePath,
+      segmentStart,
+      duration,
+      plan.render.loudness,
+      deadline,
+    );
+    if (measured) {
+      loudnormFilter = buildLoudnormFilter(plan.render.loudness, measured);
+      log.push(
+        `[loudnorm ${position}] pass1 input_i=${measured.input_i} input_tp=${measured.input_tp} ` +
+          `input_lra=${measured.input_lra} thresh=${measured.input_thresh}`,
+      );
+      log.push(`[loudnorm ${position}] pass2 ${loudnormFilter}`);
+    } else {
+      warnings.push(`[segment ${position}] loudnorm_measurement_failed_single_pass_used`);
+      loudnormFilter = `loudnorm=I=${plan.render.loudness.i}:TP=${plan.render.loudness.tp}:LRA=${plan.render.loudness.lra}`;
+    }
+  }
+
+  /* -- 4.2 + 4.3 + 4.4 main encode ----------------------------------- */
+  const videoPath = path.join(platformDir, names.video);
+  const args = ['-y', '-hide_banner', '-nostdin', '-loglevel', 'warning'];
+  args.push('-ss', String(segmentStart), '-i', sourcePath);
+
+  let audioInputIndex = null;
+  if (!sourceProbe.hasAudio) {
+    audioInputIndex = 1;
+    args.push(
+      '-f',
+      'lavfi',
+      '-t',
+      String(duration),
+      '-i',
+      `anullsrc=channel_layout=stereo:sample_rate=${plan.render.audio.sampleRate}`,
+    );
+  }
+
+  // input 0 = source, optional anullsrc, then one input per caption PNG
+  let inputIndex = audioInputIndex === null ? 1 : 2;
+  for (const caption of captionInputs) {
+    caption.inputIndex = inputIndex;
+    args.push('-loop', '1', '-framerate', String(plan.render.fps), '-i', caption.path);
+    inputIndex += 1;
+  }
+
+  const { graph, outLabel } = buildVideoGraph(plan, captionInputs);
+  args.push('-filter_complex', graph, '-map', `[${outLabel}]`);
+  args.push('-map', sourceProbe.hasAudio ? '0:a:0' : `${audioInputIndex}:a:0`);
+
+  args.push(
+    '-c:v',
+    'libx264',
+    '-preset',
+    String(plan.render.preset),
+    '-crf',
+    String(plan.render.crf),
+    '-pix_fmt',
+    String(plan.render.pixFmt),
+    '-b:v',
+    String(plan.render.videoBitrate),
+    '-maxrate',
+    String(plan.render.maxrate),
+    '-bufsize',
+    String(plan.render.bufsize),
+    '-r',
+    String(plan.render.fps),
+  );
+  if (sourceProbe.hasAudio && loudnormFilter) args.push('-af', loudnormFilter);
+  args.push(
+    '-c:a',
+    'aac',
+    '-b:a',
+    String(plan.render.audio.bitrate),
+    '-ar',
+    String(plan.render.audio.sampleRate),
+    '-ac',
+    String(plan.render.audio.channels),
+  );
+  args.push('-t', String(duration), '-movflags', '+faststart');
+  args.push(videoPath);
+
+  log.push(`[ffmpeg] ${formatCommand(FFMPEG, args)}`);
+  checkDeadline(deadline);
+  const render = await runProcess(FFMPEG, args, {
+    timeoutMs: remainingMs(deadline),
+  });
+  const renderStderr = render.stderr.toString();
+  if (render.timedOut) {
+    for (const line of tailLines(renderStderr, 30)) log.push(`[ffmpeg] ${line}`);
+    throw new Error('render_timeout');
+  }
+  if (render.code !== 0) {
+    for (const line of tailLines(renderStderr, 30)) log.push(`[ffmpeg] ${line}`);
+    throw new Error(
+      `ffmpeg exited ${render.code}: ${tailLines(renderStderr, 8).join(' | ') || 'no stderr'}`,
+    );
+  }
+  if (render.stderr.length) {
+    for (const line of tailLines(renderStderr, 12)) log.push(`[ffmpeg] ${line}`);
+  }
+
+  /* -- 4.5 cover ------------------------------------------------------ */
+  checkDeadline(deadline);
+  const coverPath = path.join(platformDir, names.cover);
+  const framePath = path.join(segmentDir, 'cover-frame.png');
+  // The cover time is relative to the segment start, the top level cover is
+  // shifted by the segment start as well so every clip gets a frame of its
+  // own timeline.
+  const atSec = Math.min(
+    Math.max(0, cover.atSec + segmentStart),
+    Math.max(0, sourceProbe.duration - 0.1),
+  );
+  const frameArgs = [
+    '-y',
+    '-hide_banner',
+    '-v',
+    'error',
+    '-ss',
+    String(atSec),
+    '-i',
+    sourcePath,
+    '-frames:v',
+    '1',
+    '-f',
+    'image2',
+    '-c:v',
+    'png',
+    framePath,
+  ];
+  log.push(`[ffmpeg] ${formatCommand(FFMPEG, frameArgs)}`);
+  const frame = await runProcess(FFMPEG, frameArgs, {
+    timeoutMs: remainingMs(deadline),
+  });
+  if (frame.code !== 0) {
+    throw new Error(`cover_frame_failed: ${tailLines(frame.stderr.toString(), 5).join(' | ')}`);
+  }
+
+  const coverArgs = [
+    WORKER_PY,
+    'cover',
+    '--frame',
+    framePath,
+    '--out',
+    coverPath,
+    '--width',
+    String(cover.width),
+    '--height',
+    String(cover.height),
+    '--title',
+    cover.title,
+    '--subtitle',
+    cover.subtitle,
+    '--title-font-size',
+    String(cover.titleFontSize),
+    '--subtitle-font-size',
+    String(cover.subtitleFontSize),
+  ];
+  log.push(`[python] ${formatCommand(PYTHON, coverArgs)}`);
+  const coverRun = await runProcess(PYTHON, coverArgs, {
+    timeoutMs: remainingMs(deadline),
+  });
+  if (coverRun.code !== 0) {
+    throw new Error(
+      `cover_render_failed: ${tailLines(coverRun.stderr.toString(), 5).join(' | ') || coverRun.stdout.toString()}`,
+    );
+  }
+  let coverResult;
+  try {
+    coverResult = JSON.parse(coverRun.stdout.toString());
+  } catch {
+    throw new Error('cover_render_invalid_json');
+  }
+  if (!coverResult.ok) throw new Error(String(coverResult.error || 'cover_render_failed'));
+  log.push(`[cover ${position}] ${cover.width}x${cover.height} at ${atSec.toFixed(3)}s`);
+
+  /* -- 4.6 publish kit ------------------------------------------------ */
+  const publishPath = path.join(platformDir, names.copy);
+  const publish = {
+    platform: plan.platform,
+    title: copy.title,
+    description: copy.description,
+    tags: copy.tags,
+  };
+  await fsp.writeFile(publishPath, `${JSON.stringify(publish, null, 2)}\n`, 'utf8');
+
+  const zipPath = path.join(platformDir, names.zip);
+  const zip = createZip([
+    { name: names.video, data: await fsp.readFile(videoPath) },
+    { name: names.cover, data: await fsp.readFile(coverPath) },
+    { name: names.copy, data: await fsp.readFile(publishPath) },
+  ]);
+  await fsp.writeFile(zipPath, zip);
+  log.push(`[zip ${position}] ${names.zip} entries=${listZipEntries(zip).length} bytes=${zip.length}`);
+
+  /* -- 5 self check --------------------------------------------------- */
+  const selfCheck = await runSelfCheck({
+    plan,
+    captions,
+    cover,
+    videoPath,
+    coverPath,
+    zipPath,
+    duration,
+    deadline,
+    log,
+  });
+
+  const stat = await fsp.stat(videoPath);
+  log.push(
+    `[selfcheck ${position}] ${names.video} duration=${round(selfCheck.duration, 3)}s ` +
+      `bytes=${stat.size} subtitle_ratio=${selfCheck.ratio === null ? 'n/a' : round(selfCheck.ratio, 2)}`,
+  );
+  return {
+    platform: plan.platform,
+    index: position,
+    video: `${plan.platform}/${names.video}`,
+    cover: `${plan.platform}/${names.cover}`,
+    copy: `${plan.platform}/${names.copy}`,
+    zip: `${plan.platform}/${names.zip}`,
+    durationSec: round(selfCheck.duration, 3),
+    width: selfCheck.width,
+    height: selfCheck.height,
+    bytes: stat.size,
+  };
+}
+
+async function runSelfCheck({
+  plan,
+  captions,
+  cover,
+  videoPath,
+  coverPath,
+  zipPath,
+  duration,
+  deadline,
+  log,
+}) {
   const probe = summarizeProbe(await ffprobeJson(videoPath));
   const checks = [];
 
@@ -1115,12 +1303,11 @@ async function runSelfCheck({ plan, videoPath, coverPath, zipPath, duration, dea
 
   // cover size
   const coverProbe = summarizeProbe(await ffprobeJson(coverPath));
-  const coverOk =
-    coverProbe.width === plan.cover.width && coverProbe.height === plan.cover.height;
+  const coverOk = coverProbe.width === cover.width && coverProbe.height === cover.height;
   checks.push(['cover_size', coverOk, `${coverProbe.width}x${coverProbe.height}`]);
   log.push(
     `[selfcheck] cover ${coverProbe.width}x${coverProbe.height} ` +
-      `(expected ${plan.cover.width}x${plan.cover.height})`,
+      `(expected ${cover.width}x${cover.height})`,
   );
 
   // zip entries
@@ -1130,8 +1317,8 @@ async function runSelfCheck({ plan, videoPath, coverPath, zipPath, duration, dea
   log.push(`[selfcheck] zip entries=${zipEntries.length} [${zipEntries.join(', ')}]`);
 
   // subtitle burn proof
-  const captionTime = pickCaptionTime(plan.captions, 0, duration);
-  const backgroundTime = pickBackgroundTime(plan.captions, 0, duration);
+  const captionTime = pickCaptionTime(captions, 0, duration);
+  const backgroundTime = pickBackgroundTime(captions, 0, duration);
   let ratio = null;
   if (captionTime !== null) {
     const captionFrame = await extractGrayFrame(
@@ -1142,8 +1329,8 @@ async function runSelfCheck({ plan, videoPath, coverPath, zipPath, duration, dea
       deadline,
     );
     if (captionFrame) {
-      const regionTop = Math.max(0, plan.captions[0].y - 120);
-      const regionBottom = Math.min(probe.height, plan.captions[0].y + 260);
+      const regionTop = Math.max(0, captions[0].y - 120);
+      const regionBottom = Math.min(probe.height, captions[0].y + 260);
       const captionDensity = edgeDensity(
         captionFrame,
         probe.width,

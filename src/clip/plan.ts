@@ -29,6 +29,10 @@ export interface ClipSegment {
   reason: string
   hooks: string[]
   density: number
+  /** 本段自己的字幕（时间相对本段起点）—— 每条成片各烧各的 */
+  captions: ClipCaption[]
+  /** 本段自己的发布文案（标题/描述/话题） */
+  copy: ClipCopy
 }
 
 export interface ClipCaption {
@@ -209,6 +213,122 @@ export function mergeToPublishable(groups: ClipCue[][], minSec: number): ClipCue
   return out
 }
 
+/** 切点打分 —— 沿用 AutoClip `_segment_rows` 的四项 */
+export interface CutPoint {
+  /** 切点时间（= 前一条字幕的结束） */
+  at: number
+  score: number
+  reason: string
+  pauseBonus: number
+  sentBonus: number
+  turnBonus: number
+  distPenalty: number
+}
+
+const SENTENCE_TAIL = /[。！？!?…；;.]$/
+
+/**
+ * 给一个候选切点打分。
+ * - pause_bonus：停顿 ≥1.2s → 1.6；≥0.5s → 0.7（AutoClip PAUSE_BOUNDARY_SEC=1.2）
+ * - turn_bonus：下一句是新轮次 → 1.2（我们没有说话人聚类，用「停顿 ≥1.0s」近似）
+ * - sent_bonus：当前句以句末标点收尾 → 0.9
+ * - dist_penalty：离理想切点越远扣得越多
+ */
+export function scoreCutPoint(
+  prev: ClipCue,
+  next: ClipCue,
+  ideal: number,
+  totalSpan: number,
+): CutPoint {
+  const gap = Math.max(0, next.start - prev.end)
+  const pauseBonus = gap >= PAUSE_BOUNDARY_SEC ? 1.6 : gap >= 0.5 ? 0.7 : 0
+  const turnBonus = gap >= 1.0 ? 1.2 : 0
+  const sentBonus = SENTENCE_TAIL.test(prev.text.trim()) ? 0.9 : 0
+  const distPenalty = totalSpan > 0 ? Math.abs(prev.end - ideal) / totalSpan : 0
+  const score = pauseBonus + turnBonus + sentBonus - distPenalty
+  const reasons: string[] = []
+  if (pauseBonus) reasons.push(`停顿 ${gap.toFixed(1)}s`)
+  if (sentBonus) reasons.push('句子收尾')
+  if (turnBonus && !pauseBonus) reasons.push('新轮次')
+  return {
+    at: prev.end,
+    score: Number(score.toFixed(3)),
+    reason: reasons.length ? reasons.join(' + ') : '普通切点',
+    pauseBonus,
+    sentBonus,
+    turnBonus,
+    distPenalty: Number(distPenalty.toFixed(3)),
+  }
+}
+
+/**
+ * 把素材切成 `wanted` 段，**切点选在最佳位置**（而不是均分）。
+ * 做法：算出理想切点（均分），在理想切点附近的候选边界里挑分最高的那个。
+ * 这是「每次导出 2 条」的实现基础 —— 30 秒源切出 2 条 15 秒，每条都卡在剧情断点上。
+ */
+export function splitAtBestBoundaries(cues: ClipCue[], wanted: number, minSec: number): ClipCue[][] {
+  if (!cues.length) return []
+  const start = cues[0].start
+  const end = cues[cues.length - 1].end
+  const total = end - start
+  // 条数按「素材总长 ÷ 最短成片」四舍五入 —— 不能用 floor：
+  // 29.5 秒的源片 floor(29.5/15)=1 就只能出一条，用户要的「两条」会消失。
+  const byLength = Math.round(total / Math.max(minSec, 0.001))
+  const target = Math.max(1, Math.min(wanted, byLength || 1))
+  if (target <= 1) return [cues]
+
+  // 候选切点：每条字幕之后。**内容分与距离分分开算** ——
+  // 距离理想切点多远，只有在选定第 k 个切点时才知道（那时才知道理想位置）。
+  const candidates: { index: number; content: number; at: number; reason: string }[] = []
+  for (let i = 0; i < cues.length - 1; i++) {
+    const point = scoreCutPoint(cues[i], cues[i + 1], 0, 1)
+    candidates.push({ index: i, content: point.pauseBonus + point.turnBonus + point.sentBonus, at: point.at, reason: point.reason })
+  }
+  if (!candidates.length) return [cues]
+
+  const window = (total / target) * 0.3
+  const chosen: number[] = []
+  for (let k = 1; k < target; k++) {
+    const ideal = start + (total / target) * k
+    const pool = candidates.filter(c => !chosen.includes(c.index) && Math.abs(c.at - ideal) <= window)
+    if (!pool.length) continue
+    // 内容分高的优先，同分取离理想位置近的
+    pool.sort((a, b) => {
+      const scoreA = a.content - Math.abs(a.at - ideal) / total
+      const scoreB = b.content - Math.abs(b.at - ideal) / total
+      return scoreB - scoreA
+    })
+    chosen.push(pool[0].index)
+  }
+  chosen.sort((a, b) => a - b)
+
+  const groups: ClipCue[][] = []
+  let current: ClipCue[] = []
+  for (let i = 0; i < cues.length; i++) {
+    current.push(cues[i])
+    if (chosen.includes(i)) {
+      groups.push(current)
+      current = []
+    }
+  }
+  if (current.length) groups.push(current)
+
+  // 只有「短到不可用」(< minSec*0.6) 的段才并入邻段。
+  // 略短于推荐时长（比如 13.9s vs 推荐 15s）的段要**保留** ——
+  // 用户明确要了 2 条，合并回去就只剩 1 条，短一点也是 2 条可用素材，
+  // 并且由 buildClipPlan 如实告警「短于平台推荐时长」。
+  const merged: ClipCue[][] = []
+  for (const group of groups) {
+    const span = group[group.length - 1].end - group[0].start
+    if (span < minSec * 0.6 && merged.length) {
+      merged[merged.length - 1].push(...group)
+      continue
+    }
+    merged.push(group)
+  }
+  return merged
+}
+
 function median(values: number[]): number {
   if (!values.length) return 0
   const sorted = [...values].sort((a, b) => a - b)
@@ -245,7 +365,9 @@ export function buildClipPlan(input: PlanInput): ClipPlan {
 
   if (!cues.length) warnings.push('没有可用字幕：本次不做字幕烧录与钩子打分，仅按整片输出')
 
-  const groups = mergeToPublishable(segmentCues(cues), preset.minSec)
+  const wanted = Math.max(1, Math.min(input.maxClips ?? preset.maxClips, preset.maxClips))
+  // 切成几条：源片够长就按「条数」在最佳断点切；不够长就整片一条
+  const groups = splitAtBestBoundaries(cues, wanted, preset.minSec)
   const densities = groups.map(group => {
     const span = group[group.length - 1].end - group[0].start
     const text = group.map(c => c.text).join('')
@@ -273,11 +395,15 @@ export function buildClipPlan(input: PlanInput): ClipPlan {
     return { start, end, span, density, hooks, score, title, reason }
   })
 
-  const wanted = Math.max(1, Math.min(input.maxClips ?? preset.maxClips, preset.maxClips))
-  let selected = candidates
-    .filter(c => c.span >= preset.minSec)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, wanted)
+  let selected = candidates.filter(c => c.span >= preset.minSec * 0.6)
+  // 短于平台推荐时长（但仍可发布）的段落要如实告知，而不是悄悄丢掉
+  const shortOnes = selected.filter(c => c.span < preset.minSec)
+  if (shortOnes.length) {
+    warnings.push(
+      `有 ${shortOnes.length} 段短于平台推荐时长 ${preset.minSec}s（${shortOnes.map(c => c.span.toFixed(1) + 's').join('、')}），` +
+      '已按实际时长导出',
+    )
+  }
   if (!selected.length) {
     // 素材整体就比平台最短成片还短 → 出一段整片，别切出碎片
     const start = cues.length ? Math.min(...cues.map(c => c.start)) : 0
@@ -306,17 +432,21 @@ export function buildClipPlan(input: PlanInput): ClipPlan {
     reason: c.reason,
     hooks: c.hooks,
     density: Number(c.density.toFixed(3)),
+    // 下面按段填充字幕与文案
+    captions: [],
+    copy: { title: '', description: '', tags: [] },
   }))
 
-  // 字幕按段裁剪，时间平移到段内相对时间
+  // 字幕按段裁剪，时间平移到**段内相对时间** —— 每段独立成片，各自烧各自的字幕
   const captions: ClipCaption[] = []
   for (const segment of segments) {
+    const own: ClipCaption[] = []
     for (const cue of cues) {
       if (cue.end <= segment.start || cue.start >= segment.end) continue
       const start = Math.max(cue.start, segment.start) - segment.start
       const end = Math.min(cue.end, segment.end) - segment.start
       if (end - start < 0.15) continue
-      captions.push({
+      own.push({
         start: Number(start.toFixed(3)),
         end: Number(end.toFixed(3)),
         text: cue.text,
@@ -330,18 +460,25 @@ export function buildClipPlan(input: PlanInput): ClipPlan {
         maxWidth: preset.subtitle.maxWidth,
       })
     }
+    segment.captions = own
+    captions.push(...own)
   }
   if (!captions.length && cues.length) {
     warnings.push('字幕与所选片段时间不重叠，字幕不会出现在成片里')
   }
 
+  // 每段各配一套发布文案（标题取本段首句，话题从本段证据里取）
+  for (const segment of segments) {
+    const ownCues = cues.filter(c => c.end > segment.start && c.start < segment.end)
+    segment.copy = buildCopy({
+      title: segment.title,
+      premise: input.premise ?? '',
+      cues: ownCues,
+      platform: preset,
+    })
+  }
   const first = segments[0]
-  const copy = buildCopy({
-    title: first?.title ?? '',
-    premise: input.premise ?? '',
-    cues,
-    platform: preset,
-  })
+  const copy = first?.copy ?? buildCopy({ title: '', premise: input.premise ?? '', cues, platform: preset })
 
   const cover: ClipCover = {
     atSec: Number((first ? first.start + Math.min(2, first.duration / 3) : 0).toFixed(3)),

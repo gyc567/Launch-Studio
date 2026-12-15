@@ -285,12 +285,21 @@ function toRenderPlan(plan: ClipPlan, sourceUrl: string) {
       },
       loudness: { i: preset.loudness.i, tp: preset.loudness.tp, lra: preset.loudness.lra },
     },
+    // 每段自带字幕（相对段起点）与发布文案 —— 渲染机逐段独立出片
     segments: plan.segments.map(segment => ({
       index: segment.index,
       start: segment.start,
       end: segment.end,
       title: segment.title,
       score: segment.score,
+      captions: segment.captions ?? [],
+      copy: segment.copy ?? plan.copy,
+      cover: {
+        ...plan.cover,
+        atSec: Number((segment.start + Math.min(2, segment.duration / 3)).toFixed(3)),
+        title: (segment.copy?.title ?? plan.cover.title).slice(0, 24),
+        subtitle: (segment.copy?.description ?? plan.cover.subtitle).slice(0, 20),
+      },
     })),
     captions: plan.captions,
     cover: plan.cover,

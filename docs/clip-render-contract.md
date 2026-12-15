@@ -70,7 +70,16 @@ ffmpeg 不存在 → 返回 200 但 `{"ok": false, "error": "ffmpeg_not_found"}`
     "loudness": { "i": -14.0, "tp": -1.0, "lra": 11.0 }
   },
   "segments": [
-    { "index": 1, "start": 0.0, "end": 15.0, "title": "倒转五秒", "score": 0.81 }
+    {
+      "index": 1, "start": 0.0, "end": 15.0, "title": "倒转五秒", "score": 0.81,
+      // 本段自己的字幕（时间相对**本段起点**）与发布文案 —— 渲染机逐段独立出片
+      "captions": [ { "start": 0.3, "end": 2.8, "text": "……", "fontSize": 82, "strokeWidth": 5,
+        "strokeColor": "#000000", "fillColor": "#FFFFFF", "align": "center",
+        "x": 56, "y": 1400, "maxWidth": 968 } ],
+      "copy": { "title": "……", "description": "……", "tags": ["……"] },
+      "cover": { "atSec": 2.0, "title": "……", "subtitle": "……", "width": 1080, "height": 1920,
+        "titleFontSize": 96, "subtitleFontSize": 44, "titleMaxChars": 24, "subtitleMaxChars": 20 }
+    }
   ],
   "captions": [
     { "start": 0.32, "end": 2.806, "text": "Make space for the work that matters.",
@@ -92,6 +101,29 @@ ffmpeg 不存在 → 返回 200 但 `{"ok": false, "error": "ffmpeg_not_found"}`
   }
 }
 ```
+
+## 3.1 多段输出（2026-12-15 新增：用户定「每次导出 2 条」）
+
+`plan.segments` 是**要分别出片的若干条短视频**，不是「一条片的分段信息」。
+渲染机必须**逐段独立渲染**，每段产出：
+
+```
+<平台>/clip-01.mp4            第 1 条（该段 start→end，字幕用该段自己的 captions）
+<平台>/clip-01-cover.jpg      第 1 条的封面（atSec 相对该段起点）
+<平台>/clip-01-publish.json   第 1 条的发布文案（该段自己的 copy）
+<平台>/clip-01-kit.zip        第 1 条的发布包（mp4 + cover + publish.json，3 条目）
+<平台>/clip-02.mp4            第 2 条 ……
+```
+
+返回体的 `outputs[]` **每条一个元素**：
+```json
+{ "platform": "douyin", "index": 1,
+  "video": "douyin/clip-01.mp4", "cover": "douyin/clip-01-cover.jpg",
+  "copy": "douyin/clip-01-publish.json", "zip": "douyin/clip-01-kit.zip",
+  "durationSec": 14.6, "width": 1080, "height": 1920, "bytes": 2717768 }
+```
+兼容：**若某段的 `captions` / `copy` / `cover` 缺失，则回退到顶层的 `plan.captions` / `plan.copy` / `plan.cover`**，
+并且要把字幕时间**加上该段的 start 偏移**（顶层 captions 是相对第一段的）。
 
 ## 4. 渲染步骤（必须按序执行，失败即任务失败）
 

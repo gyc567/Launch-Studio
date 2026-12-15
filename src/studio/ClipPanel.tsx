@@ -17,6 +17,8 @@ interface ClipPresetInfo {
 
 interface ClipOutput {
   platform: string
+  /** 第几条（同一平台可能有多条：完整版 + 爆点版） */
+  index?: number
   video: string
   cover: string
   copy: string
@@ -247,7 +249,7 @@ export function ClipPanel({ locale, locked }: { locale: Locale; locked: boolean 
         <h2>{text.clipOutput}</h2>
         <span>{job.jobId}</span>
       </div>
-      {job.outputs.map(output => <div key={output.platform} className="clip-output-item">
+      {job.outputs.map((output, outputIndex) => <div key={`${output.platform}-${output.index ?? outputIndex}`} className="clip-output-item">
         <video controls playsInline preload="metadata" aria-label={text.clipOutput}
           src={`/api/clip/outputs/${job.jobId}/${output.video}`}>
           <track kind="captions" src="/sample/captions.vtt" srcLang="en" label={text.captions} />

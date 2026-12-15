@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { parseVtt, speechDensity, hookHits, segmentCues, mergeToPublishable, buildClipPlan, buildCopy, fit, cleanTitle } from '../../src/clip/plan.ts'
+import { parseVtt, speechDensity, hookHits, segmentCues, mergeToPublishable, splitAtBestBoundaries, scoreCutPoint, buildClipPlan, buildCopy, fit, cleanTitle } from '../../src/clip/plan.ts'
 import { clipEntitlement, CLIP_PRICING } from '../../src/clip/entitlement.ts'
 import { PLATFORM_PRESETS, getPreset } from '../../src/clip/presets.ts'
 
@@ -64,6 +64,57 @@ test('mergeToPublishable 把碎片合并到平台最短时长（3 秒碎片不�
   assert.equal(mergeToPublishable(long, 15).length, 2)
 })
 
+test('splitAtBestBoundaries 把 30 秒源切成 2 条 ≥15 秒，切点落在断点上', () => {
+  // 8 条字幕铺满 30 秒，每句都以标点收尾
+  const cues = []
+  for (let i = 0; i < 8; i++) {
+    cues.push({ start: i * 3.9, end: i * 3.9 + 3.4, text: `第${i + 1}句台词。` })
+  }
+  const groups = splitAtBestBoundaries(cues, 2, 15)
+  assert.equal(groups.length, 2)
+  for (const g of groups) {
+    const span = g[g.length - 1].end - g[0].start
+    assert.ok(span >= 15, `片段过短: ${span}`)
+  }
+  // 两段必须首尾相接，不重不漏
+  assert.equal(groups[0][0].start, cues[0].start)
+  assert.equal(groups[1][groups[1].length - 1].end, cues[cues.length - 1].end)
+  // 切点应该在句末（有标点收尾的字幕之后）
+  const cutAt = groups[0][groups[0].length - 1].end
+  const cutCue = cues.find(c => c.end === cutAt)
+  assert.ok(cutCue && /。$/.test(cutCue.text))
+})
+
+test('splitAtBestBoundaries 字幕跨度 29 秒也切 2 条（四舍五入不是 floor）', () => {
+  const cues = []
+  for (let i = 0; i < 8; i++) {
+    cues.push({ start: i * 3.6, end: i * 3.6 + 3.1, text: `第${i + 1}句。` })
+  }
+  const groups = splitAtBestBoundaries(cues, 2, 15)
+  assert.equal(groups.length, 2, '29 秒跨度也必须切出 2 条')
+})
+
+test('splitAtBestBoundaries 源片太短就只切一条（不切碎片）', () => {
+  const cues = [
+    { start: 0, end: 5, text: '一句。' },
+    { start: 6, end: 11, text: '二句。' },
+  ]
+  const groups = splitAtBestBoundaries(cues, 2, 15)
+  assert.equal(groups.length, 1)
+})
+
+test('scoreCutPoint 按停顿/句末/距离给切点打分', () => {
+  const prev = { start: 0, end: 3, text: '前面一句。' }
+  const next = { start: 5, end: 8, text: '后面一句。' }
+  const good = scoreCutPoint(prev, next, 3, 30)
+  assert.equal(good.pauseBonus, 1.6)   // 停顿 2s
+  assert.equal(good.sentBonus, 0.9)    // 句末标点
+  assert.ok(good.score > 2)
+  const near = scoreCutPoint(prev, next, 3, 30)
+  const far = scoreCutPoint(prev, next, 20, 30)
+  assert.ok(near.score > far.score)    // 离理想切点近的分更高
+})
+
 test('cleanTitle 取首个 ≥4 字短句并截断到 24 字', () => {
   assert.equal(cleanTitle('短句'), '短句')
   const long = '这是一句非常非常长的话需要被截断掉否则超过限制了'
@@ -110,8 +161,11 @@ test('buildClipPlan 对真实样片产出可用的计划', () => {
   assert.equal(plan.cover.width, 1080)
   assert.equal(plan.cover.height, 1920)
   assert.ok(plan.copy.title.length <= 30)
-  // 素材比平台最短成片还短 → 必须如实告知，而不是悄悄切碎
-  assert.ok(plan.warnings.some(w => w.includes('按整片输出')))
+  // 素材比平台推荐成片还短 → 必须如实告知，而不是悄悄切碎或静默丢掉
+  assert.ok(
+    plan.warnings.some(w => w.includes('按整片输出') || w.includes('短于平台推荐时长')),
+    `缺告警，实际 warnings=${JSON.stringify(plan.warnings)}`,
+  )
 })
 
 test('buildCopy 的话题词必须逐字出现在证据里（反幻觉）', () => {

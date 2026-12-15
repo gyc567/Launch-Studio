@@ -303,6 +303,19 @@ async function grayFrame(video, timeSec, width, height) {
   return res.stdout.subarray(0, expected);
 }
 
+/** Latest moment of [start, end] that is not covered by any caption window. */
+function pickBackgroundTime(captions, start, end) {
+  const windows = captions
+    .map((c) => [Number(c.start), Number(c.end)])
+    .filter(([s, e]) => Number.isFinite(s) && Number.isFinite(e))
+    .sort((a, b) => a[0] - b[0]);
+  for (let t = round(end - 0.1, 3); t > start + 0.05; t = round(t - 0.05, 3)) {
+    const inside = windows.some(([s, e]) => t >= s && t <= e);
+    if (!inside) return t;
+  }
+  return null;
+}
+
 /* -------------------------------------------------------------------------- */
 /* agent process                                                               */
 /* -------------------------------------------------------------------------- */
@@ -570,7 +583,10 @@ async function main() {
     const bandBottom = 1660;
     const caption = captions[0];
     const captionTime = round((caption.start + Math.min(caption.end, caption.start + 1.2)) / 2, 3);
-    const backgroundTime = 14.5; // after the last caption window (ends at 13.709)
+    // Pick a moment that really is outside of every caption window instead of
+    // a hard coded second: the sample grew, a fixed second can land on a
+    // subtitle and the comparison would then compare text with text.
+    const backgroundTime = pickBackgroundTime(captions, 0, 15) ?? 14.5;
 
     const captionFrame = await grayFrame(videoPath, captionTime, width, height);
     const backgroundFrame = await grayFrame(videoPath, backgroundTime, width, height);

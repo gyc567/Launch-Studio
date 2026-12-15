@@ -68,7 +68,7 @@ for (const lang of ['zh', 'en'] as const) {
       await page.emulateMedia({ colorScheme: 'dark' })
       await action.click()
       await expect(page.locator('.result')).toHaveCSS('background-color', surface)
-      await expect.poll(() => page.locator('video').evaluate(v => (v as HTMLVideoElement).duration)).toBeCloseTo(15, 2)
+      await expect.poll(() => page.locator('video').evaluate(v => (v as HTMLVideoElement).duration)).toBeCloseTo(30, 2)
       await expect(page.getByRole('button', { name: text.bundle })).toBeEnabled()
       expect(await root.evaluate(el => el.scrollWidth)).toBe(width)
       await page.evaluate(() => window.scrollTo(0, 0))

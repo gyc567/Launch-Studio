@@ -210,7 +210,7 @@ test.describe('full launch preset', () => {
       await media.play()
     })
     await expect.poll(() => video.evaluate(element => (element as HTMLVideoElement).currentTime)).toBeGreaterThan(0.3)
-    expect(await video.evaluate(element => (element as HTMLVideoElement).duration)).toBeCloseTo(15, 2)
+    expect(await video.evaluate(element => (element as HTMLVideoElement).duration)).toBeCloseTo(30, 2)
     expect(await video.locator('track[kind="captions"]').count()).toBe(1)
     await video.evaluate(async element => {
       const media = element as HTMLVideoElement

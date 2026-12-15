@@ -101,8 +101,8 @@ test.describe('一键剪辑', () => {
     const warnings = page.locator('.clip-warnings')
     await expect(warnings).toBeVisible()
     await expect(warnings.locator('li').first()).toBeVisible()
-    // 15 秒样片比平台最短成片还短 → 计划必须如实写出「按整片输出」
-    await expect(warnings).toContainText(/按整片输出/)
+    // 30 秒样片切 2 条、每条略短于平台推荐时长 → 计划必须如实写出这件事
+    await expect(warnings).toContainText(/短于平台推荐时长|按整片输出/)
   })
 
   test('渲染机不可达时明确报错，不静默成功', async ({ page }) => {
@@ -130,8 +130,12 @@ test.describe('一键剪辑', () => {
     await page.getByRole('button', { name: english.clipRenderButton }).click()
     const output = page.locator('.clip-output')
     await expect(output).toBeVisible({ timeout: 200_000 })
-    await expect(output.locator('video')).toHaveAttribute('src', /\/api\/clip\/outputs\//)
-    await expect(output.locator('img')).toHaveAttribute('src', /\/api\/clip\/outputs\//)
-    await expect(output.locator('a[download]')).toHaveAttribute('href', /publish-kit\.zip$/)
+    await expect(output.locator('video').first()).toHaveAttribute('src', /\/api\/clip\/outputs\//)
+    await expect(output.locator('img').first()).toHaveAttribute('src', /\/api\/clip\/outputs\//)
+    // 多段时发布包按条命名（clip-01-kit.zip）；单段时仍是 publish-kit.zip
+    await expect(output.locator('a[download]').first()).toHaveAttribute('href', /-kit\.zip$/)
+    // 「每次导出 2 条」：两条成片都要在
+    await expect(output.locator('video')).toHaveCount(2)
+    await expect(output.locator('img')).toHaveCount(2)
   })
 })
