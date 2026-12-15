@@ -1,0 +1,74 @@
+/* Owner Operations & Audit Ledger · Editorial Rice-Paper (--a7s-* tokens) */
+main.directory {
+  display: block;
+  margin: auto;
+  max-width: 1120px;
+  padding: 46px clamp(20px, 3vw, 48px) 72px;
+}
+.directory h1 { margin-bottom: 8px; }
+.directory .headline { margin: 28px 0 20px; gap: 16px; }
+.directory input {
+  min-height: 40px; padding: 8px 13px; border-radius: 10px;
+  color: inherit; font: inherit; min-width: 0; flex: 1;
+  background: var(--a7s-surface); border: 1px solid var(--a7s-hairline);
+}
+dialog.dir-modal form { display: grid; gap: 14px; margin-top: 12px; }
+dialog.dir-modal label { display: grid; gap: 6px; font-size: 13px; color: var(--a7s-ink-muted); }
+dialog.dir-modal label input, dialog.dir-modal label select { width: 100%; background: var(--a7s-paper); border: 1px solid var(--a7s-hairline); border-radius: 10px; padding: 9px 12px; font-size: 15px; color: inherit; font-family: inherit; }
+.directory input:focus { outline: none; border-color: var(--a7s-seal); }
+.directory button { min-height: 38px; }
+
+/* Printed Ledger List (Frameless Horizontal Rules) */
+.directory #results:not(:empty) {
+  border-top: 1.5px solid var(--a7s-ink);
+  border-bottom: 1px solid var(--a7s-hairline-strong);
+}
+.directory article {
+  display: flex; justify-content: space-between; align-items: center; gap: 16px;
+  padding: 18px 8px; border: 0; border-radius: 0; background: none;
+  box-shadow: none; overflow-wrap: anywhere;
+  transition: background-color .15s ease;
+}
+.directory article + article { border-top: 1px solid var(--a7s-hairline); }
+.directory article:hover { background: var(--a7s-wash); }
+.directory article > div:last-child { text-align: right; flex: none; max-width: 50%; }
+.directory article strong { font-weight: 600; color: var(--a7s-ink); }
+.directory article small, .directory .amount { display: block; margin: 4px 0; font-variant-numeric: tabular-nums; }
+.directory .amount { font-family: var(--a7s-serif); font-size: 18px; font-weight: 600; }
+.directory .dir-actions { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 6px; }
+.directory article button { width: auto; font-size: 13px; color: var(--a7s-ink-muted); padding: 4px 9px; min-height: 32px; }
+.directory article button:hover { color: var(--a7s-ink); }
+.directory article button.dir-danger {
+  color: var(--a7s-seal-text);
+  border: 1px solid color-mix(in srgb, var(--a7s-seal) 32%, transparent);
+}
+.directory article button.dir-danger:hover {
+  background: var(--a7s-seal-soft);
+  border-color: var(--a7s-seal);
+}
+.directory .row { margin-top: 24px; }
+
+/* Restrained Confirmation Dialog for Audited Operations */
+.dir-modal .dir-modal-warn {
+  padding: 10px 13px; background: var(--a7s-seal-soft);
+  border-left: 2px solid var(--a7s-seal); border-radius: 0 8px 8px 0;
+  color: var(--a7s-seal-text); font-size: 13px; line-height: 1.55;
+}
+.dir-modal .dir-modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 6px; }
+.dir-modal .dir-confirm-danger {
+  background: var(--a7s-seal); color: #FAF8F3; padding: 9px 18px; border-radius: 999px; font-weight: 560;
+}
+.dir-modal .dir-confirm-danger:hover { opacity: .9; background: var(--a7s-seal); }
+
+@media (max-width: 720px) {
+  main.directory { padding: 28px 16px 56px; }
+  .directory article { display: block; padding: 16px 4px; }
+  .directory article > div:last-child { text-align: left; max-width: none; margin-top: 12px; }
+  .directory .dir-actions { justify-content: flex-start; }
+  .directory article button { padding-left: 6px; }
+  .directory form { width: 100%; }
+  .directory input { font-size: 16px; }
+  .directory .period { gap: 4px; border: 0; padding: 0; background: transparent; flex-wrap: wrap; }
+  .directory .period button, .directory .tools button { min-height: 42px; }
+  .directory .period button { padding-inline: 10px; }
+}

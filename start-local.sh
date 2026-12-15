@@ -1,0 +1,27 @@
+#!/bin/bash
+# 分镜工坊 · 本地预览一键启动
+#
+# 用法：./start-local.sh
+# 打开：http://localhost:5173/   访问码：demo-local-preview-2026x
+
+set -euo pipefail
+cd "$(dirname "$0")"
+
+# 系统 node 是 v22，这个项目要求 >=24 —— 必须用 nvm 切
+export NVM_DIR="$HOME/.nvm"
+# shellcheck disable=SC1091
+. "$NVM_DIR/nvm.sh"
+nvm use 24 >/dev/null
+
+if [ ! -f .dev.vars ]; then
+  echo "❌ 缺 .dev.vars（本地预览用的虚构 secret）"
+  echo "   需要两个值：DEMO_ACCESS_CODE（≥24 字符）、SESSION_SECRET（≥32 字符）"
+  exit 1
+fi
+
+echo "▶ 分镜工坊 · http://localhost:5173/"
+echo "  访问码：$(grep '^DEMO_ACCESS_CODE=' .dev.vars | cut -d= -f2-)"
+echo
+
+# --host 让它监听所有网卡（IPv4 + 局域网）。不加只听 IPv6 回环。
+exec pnpm dev -- --host

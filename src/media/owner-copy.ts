@@ -1,0 +1,66 @@
+import type { Locale } from '../i18n'
+
+type OwnerCopy = [
+  title: string, sample: string, code: string, signIn: string, signOut: string, unavailable: string,
+  brief: string, allow: string, run: string, estimate: string, wrongCode: string, usedCode: string,
+  busy: string, results: string, close: string, music: string, error: string, unknown: string,
+  pending: string, ready: string, failed: string, canceled: string, reconcile: string,
+]
+
+const copy: Record<Locale, OwnerCopy> = {
+  en: ['Owner studio', 'Free demo', 'One-time owner code', 'Unlock owner studio', 'Sign out', 'Real generation is unavailable. Check your server settings or open the free demo.',
+    'Product description', 'I approve charges to my BF16.ai and EvoLink accounts for this task.', 'Generate a real film',
+    'About $0.40 USD for copy, one poster, two short voice clips and a five-second source video. Providers set the final charge.',
+    'Check the code saved on this computer.', 'This code has been used. Rotate it to sign in again.', 'A real task is already in progress.',
+    'Recent tasks', 'Cancel', 'Include background music', 'The request could not complete.', 'Submission status is unknown. Check your recent tasks before retrying.',
+    'Generating', 'Ready', 'Failed', 'Canceled', 'Waiting for provider reconciliation'],
+  zh: ['站主工作室', '免费样例', '一次性站主码', '解锁工作室', '退出登录', '真实生成暂不可用。请检查服务端配置，或打开免费样例。',
+    '产品介绍', '我确认本次任务由自己的 BF16.ai 和 EvoLink 账户付费。', '生成真实短片',
+    '文案、一张海报、两段短旁白和一段 5 秒视频预计约 0.40 美元，以供应商实际扣费为准。',
+    '请检查本机保存的站主码。', '此站主码已使用，重新签发后可登录。', '已有一项真实任务正在处理。',
+    '最近任务', '取消', '添加背景音乐', '请求未完成。', '提交状态未知，请先查看最近任务，再决定是否重试。',
+    '生成中', '可下载', '失败', '已取消', '等待供应商查单'],
+  ja: ['オーナースタジオ', '無料デモ', 'ワンタイムオーナーコード', 'スタジオを開く', 'ログアウト', '生成を利用できません。サーバー設定を確認するか、無料デモを開いてください。',
+    '製品の説明', 'このタスクの料金を自分の BF16.ai と EvoLink に請求することを承認します。', '動画を生成',
+    '文案、ポスター1枚、短い音声2本、5秒の動画で約0.40米ドル。最終料金は各サービスが決定します。',
+    'この端末に保存したコードを確認してください。', 'このコードは使用済みです。新しいコードを発行してください。', '別の生成タスクが進行中です。',
+    '最近のタスク', 'キャンセル', 'BGMを追加', 'リクエストを完了できませんでした。', '送信状況が不明です。再試行する前に最近のタスクを確認してください。',
+    '生成中', '完了', '失敗', 'キャンセル済み', 'プロバイダーの確認待ち'],
+  ko: ['소유자 스튜디오', '무료 데모', '일회용 소유자 코드', '스튜디오 열기', '로그아웃', '생성을 사용할 수 없습니다. 서버 설정을 확인하거나 무료 데모를 열어 주세요.',
+    '제품 설명', '이 작업의 비용이 내 BF16.ai 및 EvoLink 계정에 청구되는 데 동의합니다.', '실제 영상 생성',
+    '카피, 포스터 한 장, 짧은 음성 두 개, 5초 영상 비용은 약 미화 0.40달러이며 최종 비용은 공급자가 정합니다.',
+    '이 컴퓨터에 저장한 코드를 확인하세요.', '이 코드는 이미 사용되었습니다. 새 코드를 발급하세요.', '실제 작업이 진행 중입니다.',
+    '최근 작업', '취소', '배경 음악 추가', '요청을 완료하지 못했습니다.', '제출 상태를 알 수 없습니다. 다시 시도하기 전 최근 작업을 확인하세요.',
+    '생성 중', '완료', '실패', '취소됨', '공급자 확인 대기 중'],
+  de: ['Inhaber-Studio', 'Kostenlose Demo', 'Einmalcode für Inhaber', 'Studio öffnen', 'Abmelden', 'Die Generierung ist nicht verfügbar. Prüfen Sie die Servereinstellungen oder öffnen Sie die kostenlose Demo.',
+    'Produktbeschreibung', 'Ich genehmige die Kosten dieses Auftrags für meine Konten bei BF16.ai und EvoLink.', 'Video generieren',
+    'Etwa 0,40 USD für Text, ein Poster, zwei kurze Sprachclips und fünf Sekunden Video. Den Endpreis bestimmen die Anbieter.',
+    'Prüfen Sie den auf diesem Gerät gespeicherten Code.', 'Dieser Code wurde bereits verwendet. Stellen Sie einen neuen aus.', 'Ein Auftrag läuft bereits.',
+    'Letzte Aufträge', 'Abbrechen', 'Hintergrundmusik hinzufügen', 'Die Anfrage konnte nicht abgeschlossen werden.', 'Der Status ist unbekannt. Prüfen Sie vor einem neuen Versuch die letzten Aufträge.',
+    'Wird generiert', 'Fertig', 'Fehlgeschlagen', 'Abgebrochen', 'Prüfung durch Anbieter ausstehend'],
+  fr: ['Studio propriétaire', 'Démo gratuite', 'Code propriétaire à usage unique', 'Ouvrir le studio', 'Se déconnecter', 'La génération est indisponible. Vérifiez les paramètres du serveur ou ouvrez la démo gratuite.',
+    'Description du produit', 'J’autorise la facturation de cette tâche à mes comptes BF16.ai et EvoLink.', 'Générer la vidéo',
+    'Environ 0,40 USD pour le texte, une affiche, deux courts extraits vocaux et une vidéo source de cinq secondes. Le montant final dépend des fournisseurs.',
+    'Vérifiez le code enregistré sur cet ordinateur.', 'Ce code a déjà été utilisé. Générez un nouveau code.', 'Une tâche est déjà en cours.',
+    'Tâches récentes', 'Annuler', 'Ajouter une musique de fond', 'La requête n’a pas abouti.', 'État inconnu. Consultez les tâches récentes avant de réessayer.',
+    'Génération', 'Prêt', 'Échec', 'Annulé', 'Vérification fournisseur en attente'],
+  es: ['Estudio del propietario', 'Demostración gratuita', 'Código de un solo uso', 'Abrir el estudio', 'Cerrar sesión', 'La generación no está disponible. Revisa la configuración del servidor o abre la demostración gratuita.',
+    'Descripción del producto', 'Autorizo que esta tarea se cobre en mis cuentas de BF16.ai y EvoLink.', 'Generar el vídeo',
+    'Unos 0,40 USD por el texto, un cartel, dos clips de voz y un vídeo fuente de cinco segundos. El importe final depende de los proveedores.',
+    'Revisa el código guardado en este equipo.', 'Este código ya se usó. Genera uno nuevo.', 'Ya hay una tarea en curso.',
+    'Tareas recientes', 'Cancelar', 'Añadir música de fondo', 'No se pudo completar la solicitud.', 'Se desconoce el estado. Revisa las tareas recientes antes de volver a intentarlo.',
+    'Generando', 'Listo', 'Error', 'Cancelado', 'Pendiente de verificación del proveedor'],
+  pt: ['Estúdio do proprietário', 'Demonstração gratuita', 'Código de uso único', 'Abrir o estúdio', 'Terminar sessão', 'A geração está indisponível. Verifique as definições do servidor ou abra a demonstração gratuita.',
+    'Descrição do produto', 'Autorizo a cobrança desta tarefa nas minhas contas BF16.ai e EvoLink.', 'Gerar o vídeo',
+    'Cerca de 0,40 USD por texto, um cartaz, dois clipes de voz e um vídeo fonte de cinco segundos. Os fornecedores definem o valor final.',
+    'Verifique o código guardado neste computador.', 'Este código já foi usado. Gere um novo código.', 'Já existe uma tarefa em curso.',
+    'Tarefas recentes', 'Cancelar', 'Adicionar música de fundo', 'Não foi possível concluir o pedido.', 'Estado desconhecido. Veja as tarefas recentes antes de tentar novamente.',
+    'A gerar', 'Pronto', 'Falhou', 'Cancelado', 'A aguardar verificação do fornecedor'],
+}
+
+export function ownerCopy(locale: Locale) {
+  const [title, sample, code, signIn, signOut, unavailable, brief, allow, run, estimate, wrongCode,
+    usedCode, busy, results, close, music, error, unknown, pending, ready, failed, canceled, reconcile] = copy[locale]
+  return { title, sample, code, signIn, signOut, unavailable, brief, allow, run, estimate, wrongCode,
+    usedCode, busy, results, close, music, error, unknown, pending, ready, failed, canceled, reconcile }
+}

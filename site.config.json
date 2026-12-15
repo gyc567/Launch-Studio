@@ -1,0 +1,26 @@
+{
+  "officialDemo": false,
+  "officialLaunchLink": false,
+  "testProtection": false,
+  "publicAgentGuide": false,
+  "seo": {
+    "siteName": "分镜工坊",
+    "title": "分镜工坊 · 一句话出短剧",
+    "description": "把一句创意变成完整短剧：分镜、首帧、配音、15 秒成片。AI 短剧生产线，本地跑，零成本。",
+    "siteUrl": "",
+    "ogImage": "/sample/poster.jpg",
+    "twitterCard": "summary_large_image"
+  },
+  "analytics": {
+    "enabled": false,
+    "domain": "",
+    "siteKey": "",
+    "cookieless": true
+  },
+  "media": {
+    "outputHosts": [
+      "files.evolink.ai",
+      "cdn.evolink.ai"
+    ]
+  }
+}

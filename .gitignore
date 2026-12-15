@@ -1,0 +1,23 @@
+# Alma 工作区快照
+.alma-snapshots
+
+# 依赖与构建产物
+node_modules/
+dist/
+.cloudflare/
+.tanstack/
+test-results/
+playwright-report/
+playwright/.cache/
+*.secrets.json
+__pycache__/
+
+# 本地密钥（DEMO_ACCESS_CODE / SESSION_SECRET 等，绝不入库）
+.dev.vars*
+!.dev.vars.example
+.env
+.env.*
+
+# 系统与编辑器
+.DS_Store
+*.log

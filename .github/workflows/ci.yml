@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Typecheck, Unit Tests, Build & Cloudflare Dry-Run
+    runs-on: ubuntu-latest
+    env:
+      CF_SEND_TELEMETRY: 'false'
+      CLOUDFLARE_CF_FETCH_ENABLED: 'false'
+      STARTER_COMMERCE_ACTIVE: 'false'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint with Biome
+        run: pnpm run lint
+
+      - name: Typecheck
+        run: pnpm run typecheck
+
+      - name: Core runtime unit tests
+        run: pnpm run test:core
+
+      - name: Optional module unit tests
+        run: |
+          if [ -f src/features/installed/media.ts ]; then pnpm run test:media; fi
+          if [ -f src/features/installed/marketing.ts ]; then pnpm run test:marketing; fi
+          if [ -f src/commerce/entry.ts ]; then pnpm run test:commerce; fi
+
+      - name: Build Cloudflare Worker bundle
+        run: pnpm run build
+
+      - name: Cloudflare deployment dry-run check
+        run: pnpm run deploy:check

@@ -1,0 +1,27 @@
+# Generate a film in the owner studio
+
+The `launch-assistant` preset starts with prebuilt samples. On your own site, a7S Builder can set up a private studio using BF16.ai and EvoLink. You approve each task and pay those providers directly. No customer account, email, merchant or site credits are required. Official demos stay in Demo Mode.
+
+1. In the generated full preset, use Node 24.22 and an authorized Cloudflare profile. Only if you need to sign in, use `pnpm exec cf auth login`. Use a Workers plan that supports Containers and a local Docker-compatible engine. Prepare a JSON file outside the repository with permissions `0600` and the two fields `BF16_API_KEY` and `EVOLINK_API_KEY`. Enter the values in a private editor or credential manager. Keep them out of chat, browser forms and source control.
+2. Check the local project with `pnpm media:owner --dry-run`. This does not validate keys or cloud permissions. After approving deployment and resource charges, run `pnpm media:owner --secrets-file /absolute/private/keys.json` with your file’s absolute path. It discovers the Worker address and deploys with a dedicated D1 database, migrations, private R2 storage, a queue and a rendering container. If automatic discovery cannot determine the address, add `--url https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev`. Add `--profile NAME` to select a previously signed-in Cloudflare profile.
+3. Open the printed `studio` URL and enter the `code` from the private local file printed as `credential`. Its directory and files are private. The one-time code is consumed by the Worker once and exchanged for a 30-day browser session. The command prints the file path only.
+4. Describe a product, choose whether to include music and approve the provider charges for that task. The browser shows progress and private downloads on the same page. The worker uses the managed rendering pipeline and produces a real, continuous 720p launch film.
+
+Check current provider rates, usage limits and balances before confirming. Speech duration and other usage affect the final cost. A failure after an upstream service has accepted a request can still incur that stage's charge. The cloud services for the site have their own pricing. [BF16 pricing](https://bf16.ai/pricing) · [EvoLink pricing](https://evolink.ai/pricing) · [Cloudflare Containers pricing](https://developers.cloudflare.com/containers/platform/pricing/)
+
+The default owner pipeline uses DeepSeek V4.1 Flash on BF16.ai, then EvoLink Seedream 5.0 Flash, two Seed Audio 1.0 clips, and Wan 2.6 text-to-video at 720p for five seconds. The container turns that saved clip into a continuous 15-second film with synchronized subtitles. With music selected, both mixes and the independent tracks are available. The poster also downloads separately.
+
+## Repeat and recover
+
+- The site processes one real owner task at a time. Submit a fresh brief and approve provider charges again for the next task after the current one finishes. A repeat of the same task key and input returns the existing task. The worker never submits an upstream request again when its outcome is unknown.
+- Rerunning the deployment command reuses the local setup. If the browser session has expired, or you want to revoke it, add `--rotate` to issue a fresh one-time code. Rotation preserves ownership and task history and invalidates the old browser session.
+- If a partial deployment left unclaimed media resources, verify that the existing bucket, queue and Container belong to this Worker before retrying with `--reuse-media`.
+- If an interrupted deployment already uploaded the renderer image and secrets, use `pnpm media:owner --resume-image-tag VERIFIED_TAG` from the same project and computer. Use the image tag identified by the Cloudflare deployment recovery procedure. This resumes the Worker without updating its secrets. [Cloudflare deployment recovery](../cloudflare.md)
+- The owner cookie grants access only to the configured site's owner workspace. Public visitors can use the free demo. Demo access codes, tenant sessions, external REST credentials and MCP do not grant owner generation access. Existing Commerce sites have a separate account and credit path.
+- Provider keys stay on the Worker. If a key is missing, generation is unavailable and the prebuilt demo is still available. Official and protected Demo sites reject the owner enable command and the Worker refuses real generation even with model bindings present.
+
+The generated configuration allows the exact HTTPS hosts `files.evolink.ai` and `cdn.evolink.ai`. For a different provider delivery host, verify the exact hostname, set `media.outputHosts` to the complete replacement list, and redeploy. A list saved from an older setup that contains only `cdn.evolink.ai` is an explicit override. Add `files.evolink.ai` to that list or remove the override to use both defaults. When a signed link expires the Worker polls the same provider task for a new link. Keep the site and provider task IDs during diagnosis.
+
+## Local verification
+
+From the generated project, run `pnpm typecheck` and `pnpm test:media` on Node 24.22. The test exercises the one-time session, charge approval, separate D1 state, concurrent submissions and safe replay using an injected provider transport. For the full download contract, set `STARTER_OWNER_MEDIA_FIXTURE` to the authorized local launch ZIP. No model or cloud requests are made by those tests.

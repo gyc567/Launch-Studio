@@ -1,0 +1,47 @@
+/* Owner Live Media Studio · --a7s-* Rice-Paper Tokens */
+.owner-media {
+  color: var(--a7s-ink, #1D1C1A);
+  background: var(--a7s-surface, #FFFDF9);
+  border-radius: var(--a7s-corner-lg, 18px);
+  border: 1px solid var(--a7s-hairline, rgba(29, 28, 26, 0.11));
+  box-shadow: var(--a7s-shadow, 0 10px 30px rgba(29, 28, 26, 0.05));
+  margin-inline: auto;
+  max-width: 46rem;
+  padding: clamp(22px, 4vw, 42px);
+}
+.owner-media h2 {
+  font-family: var(--a7s-serif, Georgia, serif);
+  margin-block: 0 1rem;
+  letter-spacing: -.025em;
+}
+.owner-media h3 {
+  font-family: var(--a7s-serif, Georgia, serif);
+  margin-top: 2rem;
+}
+.owner-media p { color: var(--a7s-ink-muted, #5C5852); max-width: 50ch; line-height: 1.65; }
+.owner-media label { display: flex; gap: .6rem; align-items: baseline; }
+.owner-media .owner-approve {
+  background: var(--a7s-vellum, #F2EFE7);
+  border-left: 2px solid var(--a7s-seal, #8F2429);
+  border-radius: 0 var(--a7s-corner, 12px) var(--a7s-corner, 12px) 0;
+  padding: .85rem 1rem;
+}
+.owner-media input[type="password"], .owner-media textarea {
+  background: var(--a7s-paper, #FAF8F3);
+  color: inherit;
+  border: 1px solid var(--a7s-hairline, rgba(29, 28, 26, 0.11));
+  border-radius: var(--a7s-corner, 12px);
+  padding: .8rem .95rem;
+  width: 100%;
+}
+.owner-media button.primary {
+  background: var(--a7s-ink, #1D1C1A);
+  color: var(--a7s-on-ink, #FAF8F3);
+}
+.owner-media button.primary:hover:not(:disabled) {
+  background: var(--a7s-ink-hover, #35332F);
+}
+.owner-media :is(button, input, a, textarea):focus-visible {
+  outline: 2px solid var(--a7s-seal, #8F2429);
+  outline-offset: 3px;
+}

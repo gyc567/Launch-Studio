@@ -1,0 +1,144 @@
+# ==============================================================================
+# a7S Builder · Local Runtime Secrets & Environment Template
+# Copy this file to `.dev.vars` for local `cf dev` testing.
+# NEVER commit `.dev.vars` or real credentials to version control.
+#
+# IMPORTANT — BUILD-TIME vs. RUNTIME CONFIGURATION BOUNDARY:
+# Some feature switches and public metadata are compiled from `site.config.json`
+# or build-shell env vars (see `vite.config.ts`, `cloudflare.config.ts`,
+# `media/config.ts`, `src/admin/bindings.ts`, `commerce/bindings.ts`).
+# Editing `.dev.vars` alone will NOT flip those build-time settings:
+#
+#   Build-time (`site.config.json`):
+#     - `seo.siteUrl`, `seo.siteName`, `seo.ogImage`  -> read by `vite.config.ts` (HTML <head>)
+#     - `testProtection`, `officialDemo`              -> read by `vite.config.ts` & `cloudflare.config.ts`
+#     - `media.enabled`, `media.rendererPoolSize`,
+#       `media.units`, `media.outputHosts`            -> read by `media/config.ts` (container maxInstances & sharding)
+#     - `analytics.*` & `analyticsAdmin.*`
+#       (`auth`, `team`, `aud`, `siteId`, `read`)     -> read by `src/admin/bindings.ts`
+#
+#   Build-time shell flags (set before `cf build` / `cf deploy`, NOT in `.dev.vars`):
+#     - `STARTER_COMMERCE_ACTIVE=true`, `STARTER_COMMERCE_PASSWORD=true`,
+#       `STARTER_COMMERCE_GOOGLE=true`, `STARTER_COMMERCE_EMAIL=true`,
+#       `STARTER_STRIPE_ENABLED=true`, `STARTER_DODO_ENABLED=true`,
+#       `STARTER_WAFFO_ENABLED=true`                  -> read by `commerce/bindings.ts`
+#     - `STARTER_RATE_LIMIT_DB_ID=<d1-uuid>`          -> binds `RATE_LIMIT_DB` in `cloudflare.config.ts`
+#     - `STARTER_TURNSTILE_SITE_KEY=<site-key>`,
+#       `STARTER_TURNSTILE_HOSTNAMES=example.com`     -> enables optional Turnstile bot protection
+#
+# Everything below is a Worker RUNTIME secret / variable for `.dev.vars` or `cf secret`:
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. Core Access, Dynamic Origin Fallback & Rate-Limiting Overrides (Runtime)
+# ------------------------------------------------------------------------------
+# Optional locally. Required when `testProtection: true` in `site.config.json`.
+# Use independent random strings: DEMO_ACCESS_CODE >= 24 chars, secrets >= 32 chars.
+# DEMO_ACCESS_CODE=
+# SESSION_SECRET=
+# VERSION_READ_TOKEN=
+
+# Optional runtime fallback origin for `/robots.txt` and `/sitemap.xml`.
+# Note: SSR `<link rel="canonical">` and Open Graph tags come from `site.config.json` (`seo.siteUrl`).
+# SITE_URL=https://your-product.example
+
+# Optional per-bucket quota overrides (defaults: session 20/60s, owner_session 10/60s, API/MCP 60/60s, waitlist 5/60s).
+# Without a Cloudflare Rate Limiting binding (`RATE_LIMIT_*`) or shared D1 (`RATE_LIMIT_DB` with
+# `migrations/0001_rate_limits.sql`), quotas run in process-local memory (suitable for single-isolate local preview only).
+# RATE_LIMIT_SESSION_MAX=20
+# RATE_LIMIT_SESSION_WINDOW=60
+# RATE_LIMIT_OWNER_SESSION_MAX=10
+# RATE_LIMIT_OWNER_SESSION_WINDOW=60
+# RATE_LIMIT_MEDIA_API_MAX=60
+# RATE_LIMIT_MEDIA_API_WINDOW=60
+# RATE_LIMIT_MCP_MAX=60
+# RATE_LIMIT_MCP_WINDOW=60
+# RATE_LIMIT_WAITLIST_MAX=5
+# RATE_LIMIT_WAITLIST_WINDOW=60
+
+# ------------------------------------------------------------------------------
+# 2. AI Model Provider Secrets & Strategy Selection (Optional `--add media`)
+# ------------------------------------------------------------------------------
+# Default TextProvider (BF16) and Image/Video/TTS Providers (EvoLink).
+# BF16_API_KEY=
+# BF16_BASE_URL=https://api.bf16.ai
+# BF16_MODEL=deepseek/deepseek-v4.1-flash-uncensored
+# EVOLINK_API_KEY=
+# EVOLINK_BASE_URL=https://api.evolink.ai
+
+# Optional runtime strategy selectors when plugging custom providers into `ProviderRegistry`.
+# MEDIA_TEXT_PROVIDER=bf16
+# MEDIA_IMAGE_PROVIDER=evolink
+# MEDIA_VIDEO_PROVIDER=evolink
+# MEDIA_TTS_PROVIDER=evolink
+
+# Owner-only studio one-time login SHA-256 hash (managed by `pnpm media:owner`).
+# MEDIA_OWNER_LOGIN_HASH=
+
+# ------------------------------------------------------------------------------
+# 3. a7S Admin Dashboard Secrets (Optional `--add a7s`)
+# Configure `analyticsAdmin.auth`, `team`, `aud`, `siteId`, `read` in `site.config.json`.
+# ------------------------------------------------------------------------------
+# A7S_OWNER_EMAIL=owner@your-domain.example
+# A7S_STATS_API_KEY=
+
+# ------------------------------------------------------------------------------
+# 4. Marketing Waitlist Persistence (Optional `--add marketing`)
+# In production, bind `WAITLIST_DB` (or `COMMERCE_DB`) and apply `marketing/migrations/0001_waitlist.sql`.
+# Localhost requests automatically use explicit `memory_preview` mode when no DB is bound.
+# ------------------------------------------------------------------------------
+# WAITLIST_ALLOW_MEMORY_PREVIEW=false
+
+# ------------------------------------------------------------------------------
+# 5. Commerce Secrets & Email Delivery Channels (Optional `--add credit-packs`)
+# Remember to enable the matching `STARTER_COMMERCE_*` build flags before `cf build`.
+# ------------------------------------------------------------------------------
+# COMMERCE_AUTH_SECRET=
+# COMMERCE_GOOGLE_ID=
+# COMMERCE_GOOGLE_SECRET=
+# COMMERCE_REVIEW_OWNER=owner@your-domain.example
+# COMMERCE_CATALOG=
+
+# Transactional mail sender & optional explicit channel selector:
+# `cloudflare` | `resend` | `smtp_relay` (auto-detected when left unset)
+# COMMERCE_EMAIL_FROM=no-reply@your-domain.example
+# COMMERCE_MAIL_PROVIDER=
+
+# Email Channel 1 (Recommended Default): Cloudflare Email Service
+#   (`COMMERCE_EMAIL` binding via STARTER_COMMERCE_EMAIL=true or STARTER_COMMERCE_MAIL_PROVIDER=cloudflare)
+# Email Channel 2: Resend HTTP API
+# COMMERCE_RESEND_API_KEY=
+# Email Channel 3: HTTPS SMTP Relay Bridge
+# COMMERCE_SMTP_RELAY_URL=https://mail-relay.your-domain.example/send
+# COMMERCE_SMTP_RELAY_TOKEN=
+
+# ------------------------------------------------------------------------------
+# 6. Payment Processor Secrets (Stripe / Dodo Payments / Waffo)
+# ------------------------------------------------------------------------------
+# STRIPE_SECRET_KEY=
+# STRIPE_WEBHOOK_SECRET=
+# DODO_API_KEY=
+# DODO_WEBHOOK_SECRET=
+# DODO_BUSINESS_ID=
+# WAFFO_MERCHANT_ID=
+# WAFFO_PRIVATE_KEY=
+# WAFFO_STORE_ID=
+# WAFFO_WEBHOOK_PUBLIC_KEY=
+
+# ------------------------------------------------------------------------------
+# 7. Optional Cloudflare Turnstile Bot Protection (Account Sign-Up & Sign-In)
+# Leave unset for zero-config local previews (passes through silently).
+# When enabled, set all three values; localhost/127.0.0.1 are rejected outside local dev.
+# ------------------------------------------------------------------------------
+# TURNSTILE_SITE_KEY=
+# TURNSTILE_SECRET_KEY=
+# TURNSTILE_HOSTNAMES=your-product.example
+
+# ------------------------------------------------------------------------------
+# 8. Optional Agent Sandbox & Cloudflare Containers (`--add sandbox`)
+# Defaults to Dry-Run locally (zero local Docker required).
+# In production, bind `SANDBOX_CONTAINER` in `cloudflare.config.ts` using Cloudflare's
+# prebuilt image (`docker.io/cloudflare/sandbox:latest`).
+# ------------------------------------------------------------------------------
+# SANDBOX_IMAGE=docker.io/cloudflare/sandbox:latest
+# SANDBOX_SESSION_ID=default

@@ -1,0 +1,14 @@
+Focal Arc campaign media
+
+Focal Arc is a fictional product invented for this sample. The poster, visuals,
+copy, subtitle text, composition and edit were created for this project.
+Copyright (c) 2026 A7s AI. Original contributions to this sample are dedicated
+under CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/.
+
+The English synthetic narration was rendered offline using Piper's
+en_US-ljspeech-medium voice. Its model card identifies the training dataset as
+public domain: https://keithito.com/LJ-Speech-Dataset/
+Model card:
+https://huggingface.co/rhasspy/piper-voices/blob/v1.0.0/en/en_US/ljspeech/medium/MODEL_CARD
+
+No voice model, font binaries, stock footage or third-party music are included.

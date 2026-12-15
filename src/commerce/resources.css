@@ -1,0 +1,89 @@
+/* Account Resources (Files & Agent Keys) · Frameless Rice-Paper (--a7s-* tokens) */
+.resources {
+  min-width: 0;
+  color: var(--a7s-ink, #1D1C1A);
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.resources p { color: var(--a7s-ink-muted, #5C5852); }
+.resources .res-bar, .resources .res-actions, .resources li, .resources form fieldset {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+}
+.resources .res-bar { justify-content: space-between; margin-bottom: 10px; }
+.resources .res-bar h2 { margin: 0; }
+.resources :is(button, select, input) {
+  color: var(--a7s-ink, #1D1C1A);
+  background: var(--a7s-surface, #FFFDF9);
+  border: 1px solid var(--a7s-hairline, rgba(29, 28, 26, 0.11));
+  border-radius: 10px;
+  padding: 8px 12px; min-height: 40px; min-width: 0; max-width: 100%;
+  font-size: 14px; line-height: 1.35;
+}
+.resources button:disabled { opacity: .48; }
+.resources .res-bar > button:has(svg) {
+  padding: 8px; display: grid; place-items: center; border: 0; background: transparent; width: 40px;
+}
+.resources button:hover:not(:disabled) {
+  background: var(--a7s-wash, rgba(29, 28, 26, 0.05));
+}
+.resources button.res-primary {
+  background: var(--a7s-ink, #1D1C1A);
+  color: var(--a7s-on-ink, #FAF8F3);
+  border-color: var(--a7s-ink, #1D1C1A);
+  border-radius: 999px;
+  padding-inline: 18px;
+}
+.resources button.res-primary:hover:not(:disabled) {
+  background: var(--a7s-ink, #1D1C1A); opacity: .86;
+}
+.resources form fieldset { align-items: end; margin: 14px 0 8px; border: 0; padding: 0; }
+.resources form label {
+  display: grid; gap: 6px; flex: 1 1 180px; min-width: 0;
+  color: var(--a7s-ink-muted, #5C5852); font-size: 13px;
+}
+.resources [role=status]:not(:empty) {
+  text-align: center; padding: 26px 10px;
+  color: var(--a7s-ink-muted, #5C5852); font-size: 14px;
+  border-top: 1px solid var(--a7s-hairline, rgba(29, 28, 26, 0.11)); margin-top: 16px;
+}
+.resources ul { list-style: none; margin: 14px 0 0; padding: 0; }
+.resources li {
+  border-top: 1px solid var(--a7s-hairline, rgba(29, 28, 26, 0.11));
+  padding: 16px 0; font-size: 14px;
+}
+.resources li:last-child { padding-bottom: 4px; }
+.resources .res-item { flex: 1 1 140px; min-width: 0; }
+.resources .res-item small {
+  display: block; margin-top: 3px; color: var(--a7s-ink-muted, #5C5852);
+  font-variant-numeric: tabular-nums;
+}
+.resources .res-mark {
+  background: var(--a7s-vellum, #F2EFE7);
+  border: 1px solid var(--a7s-hairline, rgba(29, 28, 26, 0.11));
+  border-radius: 6px;
+  width: 42px; height: 46px; display: grid; place-items: center;
+  font-family: var(--a7s-mono, monospace); font-size: 10.5px; letter-spacing: .04em;
+  color: var(--a7s-ink, #1D1C1A);
+}
+.resources .res-actions { margin-left: auto; justify-content: flex-end; gap: 6px; }
+.resources .res-actions button:last-child:not(.res-primary) {
+  border-color: transparent; color: var(--a7s-seal-text, #8F2429);
+}
+.resources dialog {
+  width: min(432px, calc(100% - 32px)); padding: 26px;
+  color: var(--a7s-ink, #1D1C1A); background: var(--a7s-surface, #FFFDF9);
+  border: 1px solid var(--a7s-hairline, rgba(29, 28, 26, 0.11));
+  border-radius: 18px; box-shadow: var(--a7s-shadow, 0 18px 46px rgba(29, 28, 26, 0.12));
+}
+.resources dialog::backdrop { background: rgba(20, 19, 17, 0.45); backdrop-filter: blur(3px); }
+.resources dialog p, .resources dialog output { margin: 14px 0 20px; }
+.resources dialog output {
+  display: block; background: var(--a7s-vellum, #F2EFE7); border-radius: 10px;
+  word-break: break-all; user-select: all; padding: 14px;
+  font-family: var(--a7s-mono, monospace); font-size: 13px;
+}
+@container (max-width: 430px) {
+  .resources .res-actions { width: 100%; }
+  .resources form label, .resources form button { flex-basis: 100%; }
+  .resources :is(button, input, select) { min-height: 44px; font-size: 16px; }
+}
