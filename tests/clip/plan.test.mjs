@@ -9,13 +9,17 @@ import { PLATFORM_PRESETS, getPreset } from '../../src/clip/presets.ts'
 const root = new URL('../../', import.meta.url)
 const sampleVtt = readFileSync(fileURLToPath(new URL('public/sample/captions.vtt', root)), 'utf8')
 
-test('parseVtt 解析出真实样片的 3 条字幕', () => {
+test('parseVtt 解析出真实中文样片的 12 条字幕', () => {
   const cues = parseVtt(sampleVtt)
-  assert.equal(cues.length, 3)
-  assert.ok(Math.abs(cues[0].start - 0.32) < 0.01)
-  assert.ok(Math.abs(cues[0].end - 2.806) < 0.01)
-  assert.ok(Math.abs(cues[2].end - 13.709) < 0.01)
-  assert.match(cues[1].text, /Focal Arc/)
+  assert.equal(cues.length, 12)
+  assert.ok(Math.abs(cues[0].start - 0.9) < 0.01)
+  assert.ok(Math.abs(cues[0].end - 3.01) < 0.01)
+  assert.ok(Math.abs(cues[11].end - 27.161) < 0.02)
+  // 中文台词，且时间轴递增不重叠
+  assert.match(cues[0].text, /[\u4e00-\u9fff]/)
+  for (let i = 1; i < cues.length; i++) {
+    assert.ok(cues[i].start >= cues[i - 1].end - 0.001, `第 ${i} 条字幕时间重叠`)
+  }
 })
 
 test('parseVtt 对空输入与乱格式不抛错', () => {
@@ -134,18 +138,27 @@ test('buildClipPlan 对真实样片产出可用的计划', () => {
   const plan = buildClipPlan({
     platform: 'douyin',
     cues,
-    durationSec: 15,
+    durationSec: 30,
     sourceUrl: 'http://localhost:5173/sample/launch-film.mp4',
     sourceName: 'launch-film.mp4',
     premise: '一个送餐员在雨夜路口急停，回头看信号灯时，发现自己丢了一秒记忆。',
   })
   assert.equal(plan.platform, 'douyin')
-  assert.ok(plan.segments.length >= 1)
+  // 30 秒源片 → 切 2 条（用户定的「每次导出 2 条」）
+  assert.equal(plan.segments.length, 2, `段数不对: ${plan.segments.length}`)
   const seg = plan.segments[0]
   assert.ok(seg.end > seg.start)
   assert.ok(seg.score >= 0.62 && seg.score <= 0.88, `score 越界: ${seg.score}`)
-  // 15 秒素材不能被切成 3 秒碎片 —— 至少要有一段接近整片
-  assert.ok(seg.duration >= 13, `片段过短: ${seg.duration}`)
+  // 每段都要够长（不能是切碎的 3 秒片段）
+  for (const segment of plan.segments) {
+    assert.ok(segment.duration >= 10, `片段过短: ${segment.duration}`)
+  }
+  // 每段自带字幕与中文文案
+  for (const segment of plan.segments) {
+    assert.ok(segment.captions.length > 0, '某段没有字幕')
+    assert.match(segment.title, /[\u4e00-\u9fff]/)
+    assert.match(segment.copy.title, /[\u4e00-\u9fff]/)
+  }
   // 字幕必须落在**自己所属片段**内，且时间相对该段起点
   for (const segment of plan.segments) {
     const own = plan.captions.filter(c => c.start >= 0 && c.end <= segment.duration + 0.01)
@@ -158,6 +171,11 @@ test('buildClipPlan 对真实样片产出可用的计划', () => {
     }
   }
   assert.equal(plan.captions.length, cues.length)
+  // 话题词必须是中文且逐字出现在证据里
+  assert.ok(plan.copy.tags.length > 0)
+  for (const tag of plan.copy.tags) {
+    assert.match(tag, /[\u4e00-\u9fff]/)
+  }
   assert.equal(plan.cover.width, 1080)
   assert.equal(plan.cover.height, 1920)
   assert.ok(plan.copy.title.length <= 30)

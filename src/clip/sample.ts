@@ -31,7 +31,7 @@ export const SAMPLE_MEDIA = {
   voice: {
     file: 'voiceover.mp3',
     urlPath: '/sample/voiceover.mp3',
-    durationSec: 28.3,
+    durationSec: 27.2,
   },
   /** 文案 */
   copy: {

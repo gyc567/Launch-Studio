@@ -24,7 +24,7 @@ import { json, jsonHeaders, readJson } from './request'
 /** 样片源片：public/sample/launch-film.mp4（1280×720 / h264+aac） */
 export const SAMPLE_SOURCE_PATH = SAMPLE_MEDIA.film.urlPath
 export const SAMPLE_SOURCE_NAME = SAMPLE_MEDIA.film.file
-/** 样片字幕：public/sample/captions.vtt（3 条） */
+/** 样片字幕：public/sample/captions.vtt（12 条） */
 export const SAMPLE_CAPTIONS_PATH = SAMPLE_MEDIA.captions.urlPath
 
 /**
