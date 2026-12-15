@@ -369,6 +369,6 @@ test.describe('full launch preset', () => {
     ])
     expect(response.status()).toBe(200)
     expect(response.headers()['content-type']).toMatch(/^text\/plain/)
-    await expect(page.locator('body')).toContainText('# Launch Studio Demo')
+    await expect(page.locator('body')).toContainText('# 分镜工坊 Demo')
   })
 })
