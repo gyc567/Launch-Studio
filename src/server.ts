@@ -1,6 +1,7 @@
 import handler from '@tanstack/react-start/server-entry'
 import { starter } from './starter-meta'
 import { assets, modes, resultAssets, type Asset, type StudioMode } from './catalog'
+import { clipJob, clipOutput, clipPlan, clipPresets, clipRender, verifyClipSourceToken } from './clip-api'
 import { installed } from './features'
 import { generateDemo } from './live-provider'
 import { agentGuide } from './agent-docs'
@@ -26,6 +27,8 @@ interface Env extends AdminEnv, RateLimitEnv, TurnstileEnv {
   MEDIA_OWNER_MODE?: string
   PUBLIC_AGENT_GUIDE?: string
   SITE_URL?: string
+  /** 渲染机地址（scripts/render-agent.mjs），默认 http://127.0.0.1:8788 */
+  RENDER_AGENT_URL?: string
   A7S_ENABLED?: string
   A7S_SITE_KEY?: string
   A7S_COOKIELESS?: string
@@ -176,6 +179,25 @@ async function api(request: Request, env: Env, url: URL): Promise<Response> {
     }
     return json(generateDemo({ kind: body.kind as StudioMode, intro: body.intro }))
   }
+  if (path.startsWith('/api/clip/')) {
+    const signed = (req: Request) => signedIn(req, env)
+    if (path === '/api/clip/presets' && request.method === 'GET') {
+      return clipPresets(request, env, signed)
+    }
+    if (path === '/api/clip/plan' && request.method === 'POST') {
+      return clipPlan(request, env, url, signed)
+    }
+    if (path === '/api/clip/render' && request.method === 'POST') {
+      return clipRender(request, env, url, signed)
+    }
+    if (path.startsWith('/api/clip/jobs/') && request.method === 'GET') {
+      return clipJob(request, env, url, signed)
+    }
+    if (path.startsWith('/api/clip/outputs/') && request.method === 'GET') {
+      return clipOutput(request, env, url, signed)
+    }
+    return json({ error: 'not_found' }, 404)
+  }
   const asset = path.startsWith('/api/assets/') ? path.slice('/api/assets/'.length) : null
   if (asset && request.method === 'GET' && Object.hasOwn(assets, asset)) {
     if (!await signedIn(request, env)) return json({ error: 'sign_in_required' }, 401)
@@ -292,9 +314,17 @@ export default {
       // are safe to serve before sign-in.
       if (/^\/assets\/[a-z0-9_-]+\.[a-z0-9]+$/i.test(url.pathname)) return env.ASSETS.fetch(request)
       if (url.pathname.startsWith('/sample/')) {
-        if (!await signedIn(request, env)) return json({ error: 'sign_in_required' }, 401)
+        // 渲染机没有浏览器会话，用短期签名下载样片（见 src/clip-api.ts）
+        const session = await signedIn(request, env)
+        if (!session && !await verifyClipSourceToken(env, request, url)) {
+          return json({ error: 'sign_in_required' }, 401)
+        }
         if (!previewFiles.has(url.pathname.slice('/sample/'.length))) return json({ error: 'asset_missing' }, 404)
-        const media = await env.ASSETS.fetch(request)
+        const range = request.headers.get('range')
+        const media = await env.ASSETS.fetch(new Request(new URL(url.pathname, url), {
+          method: request.method,
+          headers: range ? { Range: range } : undefined,
+        }))
         const headers = new Headers(media.headers)
         headers.set('Cache-Control', 'private, no-store')
         return new Response(media.body, { status: media.status, headers })

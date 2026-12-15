@@ -404,3 +404,78 @@ audio { max-width: 100%; }
   .try-tool > svg { width: 175px; height: auto; }
   .wish-home h1 { margin-top: 18px; }
 }
+
+/* 一键剪辑：第 6 个页签 + 剪辑面板 */
+.mode-tabs { display: flex; justify-content: center; align-items: center; gap: 8px; flex-wrap: wrap; margin: 14px 0 24px; }
+.mode-tabs .mode-nav { margin: 0; }
+.mode-tab {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  min-height: 38px; padding: 7px 15px; border-radius: 999px; font-size: 14px; font-weight: 500;
+  border: 1px solid var(--a7s-hairline); background: var(--a7s-surface); color: var(--a7s-ink-muted);
+}
+.mode-tab svg { color: var(--a7s-ink-muted); }
+.mode-tab:not(:disabled):hover { background: var(--a7s-wash); color: var(--a7s-ink); }
+.mode-tab[aria-pressed=true] { background: var(--a7s-ink); color: var(--a7s-on-ink); border-color: var(--a7s-ink); box-shadow: var(--a7s-shadow-sm); }
+.mode-tab[aria-pressed=true] svg { color: var(--a7s-on-ink); }
+
+.clip-panel { display: grid; gap: 16px; }
+.clip-platforms { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+.clip-platform {
+  display: grid; gap: 3px; text-align: left; padding: 14px 16px; border-radius: var(--a7s-corner);
+  border: 1px solid var(--a7s-hairline); background: var(--a7s-surface); color: var(--a7s-ink-muted);
+  font-size: 13px; box-shadow: var(--a7s-shadow-sm);
+}
+.clip-platform strong { font-family: var(--a7s-serif); font-size: 17px; color: var(--a7s-ink); }
+.clip-platform[aria-pressed=true] { border-color: var(--a7s-seal); box-shadow: var(--a7s-shadow); }
+.clip-label { display: block; font-size: 13.5px; font-weight: 550; }
+.clip-panel textarea {
+  display: block; width: 100%; padding: 11px 13px; border-radius: 10px; resize: vertical;
+  border: 1px solid var(--a7s-hairline); background: var(--a7s-paper); font-size: 15px; line-height: 1.6;
+}
+.clip-panel textarea:focus { outline: none; border-color: var(--a7s-seal); }
+.clip-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.clip-empty, .clip-note { color: var(--a7s-ink-muted); font-size: 14px; }
+.clip-warnings {
+  border-left: 3px solid var(--a7s-seal); padding: 12px 16px; border-radius: 0 var(--a7s-corner) var(--a7s-corner) 0;
+  background: var(--a7s-seal-soft);
+}
+.clip-warnings h2 { font-size: 16px; margin-bottom: 6px; }
+.clip-warnings ul { margin: 0; padding-left: 18px; font-size: 13.5px; color: var(--a7s-ink-muted); }
+.clip-plan, .clip-output {
+  background: var(--a7s-surface); border: 1px solid var(--a7s-hairline);
+  border-radius: var(--a7s-corner-lg); box-shadow: var(--a7s-shadow); padding: 20px 22px;
+}
+.clip-segments { list-style: none; margin: 12px 0 18px; padding: 0; display: grid; gap: 8px; }
+.clip-segment {
+  display: grid; gap: 2px; padding: 10px 12px; font-size: 13px;
+  border: 1px solid var(--a7s-hairline); border-radius: 10px;
+}
+.clip-time { font-family: var(--a7s-mono); font-size: 12.5px; color: var(--a7s-ink); }
+.clip-duration, .clip-score { color: var(--a7s-ink-muted); font-variant-numeric: tabular-nums; }
+.clip-reason { color: var(--a7s-ink-muted); }
+.clip-cover-text { margin: 10px 0 18px; font-size: 14px; }
+.clip-copy { display: grid; gap: 10px; margin-top: 12px; }
+.clip-copy-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: start;
+  border-top: 1px solid var(--a7s-hairline); padding-top: 10px;
+}
+.clip-copy-row > span { grid-column: 1 / -1; font-size: 12.5px; color: var(--a7s-ink-muted); }
+.clip-copy-row p { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.clip-output-item { display: grid; gap: 12px; margin-top: 14px; justify-items: start; }
+.clip-output-item video, .clip-output-item img {
+  width: 100%; max-width: 300px; border-radius: var(--a7s-corner);
+  border: 1px solid var(--a7s-hairline); background: #141311;
+}
+.clip-subscribe {
+  display: grid; gap: 10px; justify-items: start; padding: 22px;
+  background: var(--a7s-surface); border: 1px solid var(--a7s-hairline);
+  border-radius: var(--a7s-corner-lg); box-shadow: var(--a7s-shadow);
+}
+.clip-subscribe ul { margin: 0; padding-left: 18px; color: var(--a7s-ink-muted); font-size: 14px; }
+.clip-price { font-family: var(--a7s-serif); font-size: 20px; }
+
+@media (max-width: 600px) {
+  .mode-tabs { flex-direction: column; }
+  .mode-tabs .mode-nav { width: 100%; }
+  .clip-plan, .clip-output, .clip-subscribe { padding: 16px; }
+}

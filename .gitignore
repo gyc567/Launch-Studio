@@ -12,6 +12,9 @@ playwright/.cache/
 *.secrets.json
 __pycache__/
 
+# 一键剪辑本地渲染产物（scripts/render-agent.mjs 默认输出目录）
+.clip-renders/
+
 # 本地密钥（DEMO_ACCESS_CODE / SESSION_SECRET 等，绝不入库）
 .dev.vars*
 !.dev.vars.example

@@ -1,0 +1,272 @@
+import { useEffect, useState } from 'react'
+import type { ClipEntitlement } from '../clip/entitlement'
+import type { ClipPlan } from '../clip/plan'
+import { PLATFORM_PRESETS, type ClipPlatform } from '../clip/presets'
+import { translations, type Locale } from '../i18n'
+import { Icon } from './ui'
+
+interface ClipPresetInfo {
+  id: string
+  label: string
+  width: number
+  height: number
+  fps: number
+  minSec: number
+  recMaxSec: number
+}
+
+interface ClipOutput {
+  platform: string
+  video: string
+  cover: string
+  copy: string
+  zip: string
+  durationSec: number
+  width: number
+  height: number
+  bytes: number
+}
+
+interface ClipJob {
+  jobId: string
+  status: string
+  outputs: ClipOutput[]
+  plan?: ClipPlan
+  warnings?: string[]
+}
+
+function seconds(value: number) {
+  return `${value.toFixed(2)}s`
+}
+
+/**
+ * 一键剪辑面板。
+ *
+ * 只做界面：所有计算都在 Worker 里（src/clip-api.ts），渲染在本地渲染机里
+ * （scripts/render-agent.mjs）。渲染机没起来时后端会明确报错，这里原样显示，
+ * 绝不假装成功。
+ */
+export function ClipPanel({ locale, locked }: { locale: Locale; locked: boolean }) {
+  const text = translations[locale]
+  const [platforms, setPlatforms] = useState<ClipPresetInfo[]>([])
+  const [entitlement, setEntitlement] = useState<ClipEntitlement | null>(null)
+  const [platform, setPlatform] = useState<ClipPlatform>('douyin')
+  const [intro, setIntro] = useState('')
+  const [plan, setPlan] = useState<ClipPlan | null>(null)
+  const [job, setJob] = useState<ClipJob | null>(null)
+  const [busy, setBusy] = useState<'plan' | 'render' | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [copied, setCopied] = useState<string | null>(null)
+
+  useEffect(() => {
+    let active = true
+    fetch('/api/clip/presets')
+      .then(async response => {
+        if (!response.ok) throw new Error('presets')
+        return response.json() as Promise<{ platforms: ClipPresetInfo[]; entitlement: ClipEntitlement }>
+      })
+      .then(data => {
+        if (!active) return
+        setPlatforms(data.platforms)
+        setEntitlement(data.entitlement)
+      })
+      .catch(() => {
+        if (active) setError(text.clipFailed)
+      })
+    return () => { active = false }
+    // biome-ignore lint/correctness/useExhaustiveDependencies: 只在挂载时读一次门禁状态
+  }, [])
+
+  async function post(path: string, payload: Record<string, unknown>) {
+    const response = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    const data = (await response.json().catch(() => null)) as Record<string, unknown> | null
+    if (response.status === 401) {
+      throw new Error('sign_in_required')
+    }
+    if (response.status === 402) {
+      const gate = data?.entitlement as ClipEntitlement | undefined
+      if (gate) setEntitlement(gate)
+      throw new Error(String(data?.message ?? text.clipSubscribe))
+    }
+    if (!response.ok || !data) {
+      throw new Error(String(data?.message ?? text.clipFailed))
+    }
+    return data
+  }
+
+  async function generatePlan() {
+    if (busy || locked) return
+    setBusy('plan')
+    setError(null)
+    setCopied(null)
+    try {
+      const data = await post('/api/clip/plan', { platform, intro })
+      setPlan((data.plan as ClipPlan) ?? null)
+      setJob(null)
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : text.clipFailed)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function renderClip() {
+    if (busy || locked) return
+    setBusy('render')
+    setError(null)
+    setCopied(null)
+    try {
+      const data = await post('/api/clip/render', { platform, intro })
+      setJob(data as unknown as ClipJob)
+      setPlan((data.plan as ClipPlan) ?? plan)
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : text.clipFailed)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function copyText(value: string, id: string) {
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopied(id)
+    } catch {
+      setError(text.clipFailed)
+    }
+  }
+
+  function choose(next: ClipPlatform) {
+    setPlatform(next)
+    setPlan(null)
+    setJob(null)
+    setError(null)
+    setCopied(null)
+  }
+
+  const lockedByPlan = entitlement ? !entitlement.allowed : false
+  const pricing = entitlement?.pricing
+  const active = platforms.length ? platforms : CLIP_FALLBACK_PLATFORMS
+  const warnings = plan?.warnings ?? []
+
+  return <div className="clip-panel">
+    <section className="clip-platforms" aria-label={text.clipPlatform}>
+      {active.map(info => {
+        const preset = PLATFORM_PRESETS[info.id as ClipPlatform]
+        return <button type="button" key={info.id} className="clip-platform" aria-pressed={platform === info.id}
+          onClick={() => choose(info.id as ClipPlatform)}>
+          <strong>{info.label}</strong>
+          <span>{text.clipFormat} {info.width}×{info.height}</span>
+          <span>{text.clipDurationRange} {info.minSec}–{info.recMaxSec}s</span>
+          <span>{text.clipFps} {info.fps}</span>
+          {preset && <span>{text.clipSubtitlePos} {preset.subtitle.y}px / {preset.layout}</span>}
+        </button>
+      })}
+    </section>
+
+    {lockedByPlan && pricing ? <section className="clip-subscribe">
+      <h2>{pricing.name}</h2>
+      <p className="clip-price">{pricing.price} {text.clipPriceUnit}</p>
+      <ul>{pricing.features.map(feature => <li key={feature}>{feature}</li>)}</ul>
+      <button type="button" className="primary" onClick={() => setError(text.clipSubscribeNote)}>
+        {text.clipSubscribe}<Icon name="open" />
+      </button>
+      <p className="clip-note">{text.clipSubscribeNote}</p>
+    </section> : <>
+      <label className="clip-label" htmlFor="clip-brief">{text.brief}</label>
+      <textarea id="clip-brief" value={intro} onChange={event => setIntro(event.target.value)}
+        maxLength={500} rows={3} disabled={busy !== null || locked}
+        placeholder={text.clipPremiseHint} />
+      <div className="clip-actions">
+        <button type="button" className="text-button" disabled={busy !== null || locked}
+          onClick={() => setIntro(text.samplePrompt)}>{text.useExample}</button>
+        <button type="button" className="primary" disabled={busy !== null || locked || !intro.trim()} aria-busy={busy === 'plan'}
+          onClick={generatePlan}>{busy === 'plan' ? text.clipPlanBusy : text.clipPlanButton}<Icon name="send" /></button>
+        <button type="button" className="primary" disabled={busy !== null || locked} aria-busy={busy === 'render'}
+          onClick={renderClip}>{busy === 'render' ? text.clipRenderBusy : text.clipRenderButton}<Icon name="video" /></button>
+      </div>
+    </>}
+
+    {error && <p role="alert" className="error">{error}</p>}
+
+    {warnings.length > 0 && <section className="clip-warnings">
+      <h2>{text.clipWarnings}</h2>
+      <ul>{warnings.map(warning => <li key={warning}>{warning}</li>)}</ul>
+    </section>}
+
+    {plan ? <section className="clip-plan">
+      <div className="panel-heading">
+        <h2>{text.clipSegments}</h2>
+        <span>{text.clipCaptionCount} {plan.captions.length}</span>
+      </div>
+      <ol className="clip-segments">{plan.segments.map(segment => <li key={segment.index} className="clip-segment">
+        <span className="clip-time">{seconds(segment.start)} – {seconds(segment.end)}</span>
+        <span className="clip-duration">{text.clipDuration} {seconds(segment.duration)}</span>
+        <span className="clip-score">{text.clipScore} {segment.score.toFixed(2)}</span>
+        <span className="clip-reason">{segment.reason}</span>
+      </li>)}</ol>
+      <div className="panel-heading">
+        <h2>{text.clipCover}</h2>
+        <span>{plan.cover.width}×{plan.cover.height} · {seconds(plan.cover.atSec)}</span>
+      </div>
+      <p className="clip-cover-text">{plan.cover.title} — {plan.cover.subtitle}</p>
+      <div className="panel-heading">
+        <h2>{text.clipCopy}</h2>
+      </div>
+      <div className="clip-copy">
+        <div className="clip-copy-row">
+          <span>{text.clipCopyTitle}</span>
+          <p>{plan.copy.title}</p>
+          <button type="button" className="text-button" onClick={() => copyText(plan.copy.title, 'title')}>
+            {text.clipCopyButton}
+          </button>
+        </div>
+        <div className="clip-copy-row">
+          <span>{text.clipCopyDescription}</span>
+          <p>{plan.copy.description}</p>
+          <button type="button" className="text-button" onClick={() => copyText(plan.copy.description, 'description')}>
+            {text.clipCopyButton}
+          </button>
+        </div>
+        <div className="clip-copy-row">
+          <span>{text.clipCopyTags}</span>
+          <p>{plan.copy.tags.map(tag => `#${tag}`).join(' ')}</p>
+          <button type="button" className="text-button" onClick={() => copyText(plan.copy.tags.map(tag => `#${tag}`).join(' '), 'tags')}>
+            {text.clipCopyButton}
+          </button>
+        </div>
+      </div>
+      <p role="status" className="copy-state">{copied ? text.clipCopied : null}</p>
+    </section> : !busy && <p className="clip-empty">{text.clipEmpty}</p>}
+
+    {job && job.outputs.length > 0 && <section className="clip-output">
+      <div className="panel-heading">
+        <h2>{text.clipOutput}</h2>
+        <span>{job.jobId}</span>
+      </div>
+      {job.outputs.map(output => <div key={output.platform} className="clip-output-item">
+        <video controls playsInline preload="metadata" aria-label={text.clipOutput}
+          src={`/api/clip/outputs/${job.jobId}/${output.video}`}>
+          <track kind="captions" src="/sample/captions.vtt" srcLang="en" label={text.captions} />
+        </video>
+        <img src={`/api/clip/outputs/${job.jobId}/${output.cover}`} alt={text.clipCover} />
+        <a className="primary" href={`/api/clip/outputs/${job.jobId}/${output.zip}`} download>
+          {text.clipDownloadKit}<Icon name="download" />
+        </a>
+      </div>)}
+    </section>}
+  </div>
+}
+
+const CLIP_FALLBACK_PLATFORMS: ClipPresetInfo[] = Object.values(PLATFORM_PRESETS).map(preset => ({
+  id: preset.id,
+  label: preset.label,
+  width: preset.width,
+  height: preset.height,
+  fps: preset.fps,
+  minSec: preset.minSec,
+  recMaxSec: preset.recMaxSec,
+}))

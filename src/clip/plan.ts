@@ -1,0 +1,462 @@
+/**
+ * 剪辑计划器 —— 纯计算，零依赖，零模型。
+ *
+ * 算法直接沿用 AutoClip `backend/pipeline/local_fallback_slicer.py` 的确定性切片逻辑：
+ *   打分   raw   = 0.45*密度 + 0.30*能量 + 0.25*钩子（有能量）
+ *          raw   = 0.60*密度 + 0.40*钩子（无能量分支 —— 我们走这条）
+ *          final = 0.62 + 0.26 * raw        （刻意落在 [0.62, 0.88]，不评满分）
+ *   切点   b_score = pause_bonus(1.6/0.7) + turn_bonus(1.2) + sent_bonus(0.9) − dist_penalty
+ *
+ * 差异：我们不需要 ASR —— 输入自带 VTT 字幕，「语速密度」直接从字幕算，
+ * 「钩子」用中文短剧钩子词表命中。
+ */
+
+import { getPreset, type ClipPlatform, type PlatformPreset } from './presets'
+
+export interface ClipCue {
+  start: number
+  end: number
+  text: string
+}
+
+export interface ClipSegment {
+  index: number
+  start: number
+  end: number
+  duration: number
+  score: number
+  title: string
+  reason: string
+  hooks: string[]
+  density: number
+}
+
+export interface ClipCaption {
+  start: number
+  end: number
+  text: string
+  fontSize: number
+  strokeWidth: number
+  strokeColor: string
+  fillColor: string
+  align: 'center' | 'left'
+  x: number
+  y: number
+  maxWidth: number
+}
+
+export interface ClipCover {
+  atSec: number
+  title: string
+  subtitle: string
+  width: number
+  height: number
+  titleFontSize: number
+  subtitleFontSize: number
+  /** 标题/副标题字数上限（英文按词切，中文按标点切） */
+  titleMaxChars: number
+  subtitleMaxChars: number
+}
+
+export interface ClipCopy {
+  title: string
+  description: string
+  tags: string[]
+}
+
+export interface ClipPlan {
+  platform: ClipPlatform
+  preset: PlatformPreset
+  source: { url: string; name: string }
+  segments: ClipSegment[]
+  captions: ClipCaption[]
+  cover: ClipCover
+  copy: ClipCopy
+  /** 诚实记录：素材本身带来的限制（例如片子太短、缺音频） */
+  warnings: string[]
+  stats: {
+    cueCount: number
+    durationSec: number
+    medianDensity: number
+    candidates: number
+    selected: number
+  }
+}
+
+/** 句末标点（中英文都要 —— 样片可能是英文） */
+const SENTENCE_END = /[。！？!?…；;.]$/
+/** 停顿边界（秒）—— AutoClip PAUSE_BOUNDARY_SEC */
+const PAUSE_BOUNDARY_SEC = 1.2
+
+/**
+ * 钩子正则：AutoClip 英文表的中文化 + 短剧专属词。
+ * 数字单位规则保留（`3秒` `两倍` `50%` 之类是短剧常用的钩子形态）。
+ */
+const HOOK_PATTERN = [
+  '[?？!！]',
+  '\\d+(?:[%％万亿倍个年月日秒分钟小时]|[MmBbKk])',
+  '其实|关键|核心|为什么|但是|然而|真相|秘密|一定|千万|建议|总结',
+  '反转|没想到|竟然|原来|最后|直到|千万别|别告诉|消失了|少了',
+  'actually|however|secret|key|why|never|always|important|truth|lesson',
+].join('|')
+const HOOK_RE = new RegExp(HOOK_PATTERN, 'gi')
+
+const CJK_RE = /[\u4e00-\u9fff]/
+const LATIN_WORD_RE = /[A-Za-z][A-Za-z'-]*/g
+
+/** 语速密度：(CJK 字数 + 英文词数×1.4) / 秒 */
+export function speechDensity(text: string, seconds: number): number {
+  if (seconds <= 0) return 0
+  const cjk = (text.match(/[\u4e00-\u9fff]/g) ?? []).length
+  const words = (text.match(LATIN_WORD_RE) ?? []).length
+  return (cjk + words * 1.4) / seconds
+}
+
+export function hookHits(text: string): string[] {
+  const hits: string[] = []
+  const re = new RegExp(HOOK_RE.source, HOOK_RE.flags)
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text)) !== null) {
+    hits.push(m[0])
+    if (hits.length >= 8) break
+  }
+  return hits
+}
+
+function clamp(value: number, low: number, high: number): number {
+  return Math.min(high, Math.max(low, value))
+}
+
+/** 解析 SRT / VTT → 字幕条目 */
+export function parseVtt(raw: string): ClipCue[] {
+  const cues: ClipCue[] = []
+  const blocks = raw.replace(/\r/g, '').split(/\n{2,}/)
+  const timeRe = /(\d{1,2}):(\d{2}):(\d{2})[.,](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[.,](\d{1,3})/
+  for (const block of blocks) {
+    const lines = block.split('\n').filter(line => line.trim() !== '')
+    if (lines.length === 0) continue
+    const timeIndex = lines.findIndex(line => timeRe.test(line))
+    if (timeIndex === -1) continue
+    const match = timeRe.exec(lines[timeIndex])
+    if (!match) continue
+    const start = Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) + Number(match[4].padEnd(3, '0')) / 1000
+    const end = Number(match[5]) * 3600 + Number(match[6]) * 60 + Number(match[7]) + Number(match[8].padEnd(3, '0')) / 1000
+    const text = lines.slice(timeIndex + 1).join(' ').trim()
+    if (!text) continue
+    cues.push({ start, end, text })
+  }
+  return cues.sort((a, b) => a.start - b.start)
+}
+
+/** 候选分段：按停顿边界与句末标点切 */
+export function segmentCues(cues: ClipCue[], minSegmentSec = 3): ClipCue[][] {
+  const groups: ClipCue[][] = []
+  let current: ClipCue[] = []
+  for (let i = 0; i < cues.length; i++) {
+    const cue = cues[i]
+    const next = cues[i + 1]
+    current.push(cue)
+    if (!next) break
+    const gap = next.start - cue.end
+    const endsSentence = SENTENCE_END.test(cue.text.trim())
+    if (gap >= PAUSE_BOUNDARY_SEC || endsSentence) {
+      groups.push(current)
+      current = []
+    }
+  }
+  if (current.length) groups.push(current)
+  // 过短的段并入相邻段
+  const merged: ClipCue[][] = []
+  for (const group of groups) {
+    const span = group[group.length - 1].end - group[0].start
+    if (span < minSegmentSec && merged.length) {
+      merged[merged.length - 1].push(...group)
+      continue
+    }
+    if (span < minSegmentSec && !merged.length) {
+      merged.push(group)
+      continue
+    }
+    merged.push(group)
+  }
+  return merged
+}
+
+/**
+ * 把候选段合并成**可发布的片段**（时长 ≥ minSec）。
+ * 按字幕行切出来的碎片（两三秒）不是短视频 —— 必须合并到平台最短时长。
+ */
+export function mergeToPublishable(groups: ClipCue[][], minSec: number): ClipCue[][] {
+  if (!groups.length) return []
+  const out: ClipCue[][] = []
+  let current: ClipCue[] = []
+  for (const group of groups) {
+    if (!current.length) {
+      current = [...group]
+      continue
+    }
+    const mergedSpan = group[group.length - 1].end - current[0].start
+    const currentSpan = current[current.length - 1].end - current[0].start
+    // 当前段已经够长且合并后会超上限 → 收口，开始新段
+    if (currentSpan >= minSec && mergedSpan > minSec * 1.6) {
+      out.push(current)
+      current = [...group]
+      continue
+    }
+    current.push(...group)
+  }
+  if (current.length) out.push(current)
+  return out
+}
+
+function median(values: number[]): number {
+  if (!values.length) return 0
+  const sorted = [...values].sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
+}
+
+/** 取首个 ≥4 字的短句作标题，截断到 24 字 */
+export function cleanTitle(text: string, limit = 24): string {
+  const sentences = text.split(/(?<=[。！？!?…])/).map(s => s.trim()).filter(Boolean)
+  const candidate = sentences.find(s => s.length >= 4) ?? text.trim()
+  const cleaned = candidate.replace(/^[\s、，。！？!?]+/, '')
+  return cleaned.length > limit ? cleaned.slice(0, limit) : cleaned
+}
+
+export interface PlanInput {
+  platform: ClipPlatform
+  cues: ClipCue[]
+  durationSec: number
+  sourceUrl: string
+  sourceName: string
+  /** 用户输入的剧情设定，作为文案的「证据」来源 */
+  premise?: string
+  /** 期望导出的条数 */
+  maxClips?: number
+}
+
+export function buildClipPlan(input: PlanInput): ClipPlan {
+  const preset = getPreset(input.platform)
+  if (!preset) throw new Error(`unknown platform: ${input.platform}`)
+  const warnings: string[] = []
+  const cues = input.cues
+  const duration = input.durationSec
+
+  if (!cues.length) warnings.push('没有可用字幕：本次不做字幕烧录与钩子打分，仅按整片输出')
+
+  const groups = mergeToPublishable(segmentCues(cues), preset.minSec)
+  const densities = groups.map(group => {
+    const span = group[group.length - 1].end - group[0].start
+    const text = group.map(c => c.text).join('')
+    return speechDensity(text, span)
+  })
+  const medianDensity = median(densities.filter(d => d > 0))
+
+  const candidates = groups.map((group, i) => {
+    const start = group[0].start
+    const end = group[group.length - 1].end
+    const span = Math.max(end - start, 0.001)
+    const text = group.map(c => c.text).join('')
+    const density = densities[i]
+    const hooks = hookHits(text)
+
+    const densityRatio = medianDensity > 0 ? Math.min(2.0, density / medianDensity) : 1
+    const densityNorm = clamp(densityRatio / 1.6, 0, 1)
+    const hookNorm = Math.min(1.0, hooks.length / 4.0)
+    // 无能量数据分支（AutoClip 的 fallback）
+    const raw = 0.6 * densityNorm + 0.4 * hookNorm
+    const score = Number((0.62 + 0.26 * raw).toFixed(3))
+
+    const title = cleanTitle(group[0].text)
+    const reason = `语速密度 ${densityNorm.toFixed(2)} / 钩子 ${hooks.length} 处${hooks.length ? `（${hooks.slice(0, 3).join(' ')}）` : ''}`
+    return { start, end, span, density, hooks, score, title, reason }
+  })
+
+  const wanted = Math.max(1, Math.min(input.maxClips ?? preset.maxClips, preset.maxClips))
+  let selected = candidates
+    .filter(c => c.span >= preset.minSec)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, wanted)
+  if (!selected.length) {
+    // 素材整体就比平台最短成片还短 → 出一段整片，别切出碎片
+    const start = cues.length ? Math.min(...cues.map(c => c.start)) : 0
+    const end = cues.length ? Math.max(...cues.map(c => c.end)) : duration
+    selected = [{
+      start,
+      end: Math.max(end, duration),
+      span: Math.max(end, duration) - start,
+      density: medianDensity,
+      hooks: hookHits(cues.map(c => c.text).join('')),
+      score: 0.62,
+      title: cleanTitle(cues.map(c => c.text).join('')) || '整片',
+      reason: '素材总长短于平台最短成片，按整片输出',
+    }]
+    warnings.push(`素材总长 ${duration.toFixed(1)}s 短于平台最短成片 ${preset.minSec}s，已按整片输出`)
+  }
+  selected = selected.sort((a, b) => a.start - b.start)
+
+  const segments: ClipSegment[] = selected.map((c, i) => ({
+    index: i + 1,
+    start: Number(c.start.toFixed(3)),
+    end: Number(c.end.toFixed(3)),
+    duration: Number(c.span.toFixed(3)),
+    score: c.score,
+    title: c.title || `片段 ${i + 1}`,
+    reason: c.reason,
+    hooks: c.hooks,
+    density: Number(c.density.toFixed(3)),
+  }))
+
+  // 字幕按段裁剪，时间平移到段内相对时间
+  const captions: ClipCaption[] = []
+  for (const segment of segments) {
+    for (const cue of cues) {
+      if (cue.end <= segment.start || cue.start >= segment.end) continue
+      const start = Math.max(cue.start, segment.start) - segment.start
+      const end = Math.min(cue.end, segment.end) - segment.start
+      if (end - start < 0.15) continue
+      captions.push({
+        start: Number(start.toFixed(3)),
+        end: Number(end.toFixed(3)),
+        text: cue.text,
+        fontSize: preset.subtitle.fontSize,
+        strokeWidth: preset.subtitle.strokeWidth,
+        strokeColor: preset.subtitle.strokeColor,
+        fillColor: preset.subtitle.fillColor,
+        align: preset.subtitle.align,
+        x: preset.subtitle.x,
+        y: preset.subtitle.y,
+        maxWidth: preset.subtitle.maxWidth,
+      })
+    }
+  }
+  if (!captions.length && cues.length) {
+    warnings.push('字幕与所选片段时间不重叠，字幕不会出现在成片里')
+  }
+
+  const first = segments[0]
+  const copy = buildCopy({
+    title: first?.title ?? '',
+    premise: input.premise ?? '',
+    cues,
+    platform: preset,
+  })
+
+  const cover: ClipCover = {
+    atSec: Number((first ? first.start + Math.min(2, first.duration / 3) : 0).toFixed(3)),
+    title: fit(copy.title, preset.cover.titleMaxChars),
+    subtitle: fit(copy.description, preset.cover.subtitleMaxChars),
+    width: preset.cover.width,
+    height: preset.cover.height,
+    titleFontSize: preset.cover.titleFontSize,
+    subtitleFontSize: preset.cover.subtitleFontSize,
+    titleMaxChars: preset.cover.titleMaxChars,
+    subtitleMaxChars: preset.cover.subtitleMaxChars,
+  }
+
+  return {
+    platform: preset.id,
+    preset,
+    source: { url: input.sourceUrl, name: input.sourceName },
+    segments,
+    captions,
+    cover,
+    copy,
+    warnings,
+    stats: {
+      cueCount: cues.length,
+      durationSec: Number(duration.toFixed(3)),
+      medianDensity: Number(medianDensity.toFixed(3)),
+      candidates: candidates.length,
+      selected: segments.length,
+    },
+  }
+}
+
+/**
+ * 发布文案 —— 沿用 AutoClip `post_copy.py` 的反幻觉校验：
+ * 话题词必须是字幕/剧情设定里**逐字出现**过的词。
+ */
+export function buildCopy(input: {
+  title: string
+  premise: string
+  cues: ClipCue[]
+  platform: PlatformPreset
+}): ClipCopy {
+  const evidence = [input.premise, ...input.cues.map(c => c.text)].filter(Boolean).join('\n')
+  const title = input.title || '未命名片段'
+
+  const descriptionSource = input.premise.trim() || input.cues.map(c => c.text).join(' ').trim()
+  const description = fit(descriptionSource, 60)
+
+  // 话题词候选：从证据里按标点切出的**短语**里取（而不是任意 2–6 字碎片）
+  // 中文：去掉虚词头尾，长度 2–8；英文：只取完整单词，绝不切半个词
+  const tags: string[] = []
+  const seen = new Set<string>()
+  const phrases = evidence.split(/[，。！？、；：\n\r,.;:!?]+/).map(p => p.trim()).filter(Boolean)
+  const FUNCTION_PREFIX = /^(一个|一些|这个|那个|这些|那些|我们|你们|他们|在|了|的|是|和|与|把|被|就|都|也|还|很|太|最|自己|然后|但是|因为|所以|如果|就是|已经|正在|可以|没有|不是|这样|那样)/
+  const FUNCTION_SUFFIX = /(在了时的和与就都也还很太最着过给)$/
+  const STOP_WORDS = new Set(['the', 'and', 'for', 'with', 'that', 'this', 'from', 'your', 'you', 'are', 'was',
+    'its', 'his', 'her', 'their', 'they', 'them', 'have', 'has', 'had', 'been', 'will', 'would', 'can', 'but',
+    'not', 'all', 'one', 'two', 'get', 'got', 'give', 'gives', 'next', 'session', 'clear', 'beginning'])
+  const addTag = (word: string) => {
+    if (tags.length >= 5) return
+    if (!word || word.length < 2) return
+    const key = word.toLowerCase()
+    if (seen.has(key)) return
+    if (!evidence.toLowerCase().includes(word.toLowerCase())) return
+    seen.add(key)
+    tags.push(word)
+  }
+  for (const phrase of phrases) {
+    if (tags.length >= 5) break
+    if (/[\u4e00-\u9fff]/.test(phrase)) {
+      // 取名词性前缀：在第一个虚词/动词处断开（"送餐员在雨夜路口" → "送餐员"）
+      const head = phrase.replace(FUNCTION_PREFIX, '')
+      const cut = head.split(/[在了时就都也还很太最着过和与把被看说想听给]/)[0] ?? ''
+      let word = cut.length >= 2 ? cut : head.replace(FUNCTION_SUFFIX, '')
+      if (word.length > 6) word = word.slice(0, 6)
+      if (word.length < 2) word = head.slice(0, 4)
+      addTag(word)
+    } else {
+      for (const word of phrase.match(LATIN_WORD_RE) ?? []) {
+        const lower = word.toLowerCase()
+        if (STOP_WORDS.has(lower) || lower.length < 3) continue
+        addTag(word)
+        if (tags.length >= 5) break
+      }
+    }
+  }
+  const latin = evidence.match(LATIN_WORD_RE) ?? []
+  for (const word of latin) {
+    if (tags.length >= 5) break
+    const lower = word.toLowerCase()
+    if (seen.has(lower)) continue
+    if (!/^(the|and|for|with|that|this|from|your|you|are|was)$/i.test(word)) {
+      seen.add(lower)
+      tags.push(lower)
+    }
+  }
+
+  return {
+    title: fit(title, 30),
+    description,
+    tags: tags.slice(0, 5),
+  }
+}
+
+/** 超长时优先在标点处切，切点不足 60% 则硬切 */
+export function fit(text: string, limit: number): string {
+  const clean = text.trim()
+  if (clean.length <= limit) return clean
+  const marks = ['。', '！', '？', '!', '?', '；', ';', '，', ',', ' ', '、']
+  for (let i = limit; i >= Math.floor(limit * 0.6); i--) {
+    if (marks.includes(clean[i - 1])) return clean.slice(0, i).trim()
+  }
+  return clean.slice(0, limit)
+}
+
+export function isCjk(text: string): boolean {
+  return CJK_RE.test(text)
+}

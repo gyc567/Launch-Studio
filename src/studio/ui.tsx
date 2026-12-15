@@ -24,6 +24,7 @@ const paths = {
   'agent-api': 'M7 7l-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
   admin: 'M12 3 4 6v6q0 5 8 9 8-4 8-9V6ZM9 12l2 2 4-4',
   history: 'M4 8a9 9 0 1 1-1 7M3 3v6h6m3-2v5l3 2',
+  scissors: 'M9 7.2 17 18M9 16.8 17 6M7 4a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm0 12a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z',
 }
 export function Icon({ name }: { name: keyof typeof paths }) {
   return <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"

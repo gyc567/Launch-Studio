@@ -32,7 +32,10 @@
     "media:owner": "node media/owner-setup.mjs",
     "test:commerce": "node --test \"commerce/tests/*.test.ts\"",
     "test:marketing": "node --experimental-transform-types --import ./tests/media/ts-resolution.mjs --test ./tests/marketing/contracts.mjs ./tests/marketing/ssr-contracts.mjs",
-    "test:sandbox": "node --experimental-transform-types --import ./tests/media/ts-resolution.mjs --test ./tests/sandbox/contracts.mjs"
+    "test:sandbox": "node --experimental-transform-types --import ./tests/media/ts-resolution.mjs --test ./tests/sandbox/contracts.mjs",
+    "clip:agent": "node scripts/render-agent.mjs",
+    "clip:selftest": "node scripts/render-selftest.mjs",
+    "test:clip": "node --experimental-transform-types --import ./tests/media/ts-resolution.mjs --test ./tests/clip/plan.test.mjs"
   },
   "dependencies": {
     "@tanstack/react-router": "1.171.0",

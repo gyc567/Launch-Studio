@@ -5,6 +5,7 @@ import { installed } from '../features'
 import { translations, type Locale, type Messages } from '../i18n'
 import { MediaStudio } from '../media/MediaStudio'
 import { ownerCopy } from '../media/owner-copy'
+import { ClipPanel } from './ClipPanel'
 import { labels as liveCopy } from './liveWords'
 import { initialLocale, supportedLanguage } from './locale'
 import { Preview } from './Preview'
@@ -33,6 +34,7 @@ export function StudioApp() {
   const [showSample, setShowSample] = useState(false)
   const [locale, setLocale] = useState<Locale>(initialLocale)
   const [kind, setKind] = useState<StudioMode>(available[0] ?? 'launch-assistant')
+  const [clipMode, setClipMode] = useState(false)
   const [intro, setIntro] = useState('')
   const [code, setCode] = useState('')
   const [config, setConfig] = useState<StudioConfig | null>(null)
@@ -157,6 +159,15 @@ export function StudioApp() {
   function changeKind(next: StudioMode) {
     setCurrent(null)
     setKind(next)
+    setClipMode(false)
+    setError(null)
+    setStatus(null)
+    setExportStatus(null)
+  }
+
+  function openClip() {
+    setCurrent(null)
+    setClipMode(true)
     setError(null)
     setStatus(null)
     setExportStatus(null)
@@ -362,19 +373,26 @@ export function StudioApp() {
             {ownerEntry && <div className="owner-login">{ownerEntry}</div>}
           </> : <>
             <section className="hero">
-              <h1>{kind === 'launch-assistant' ? <>{text.title}{text.accent && ` ${text.accent}`}</> : text[tabKey[kind]]}</h1>
-              {kind === 'launch-assistant' && <p>{text.subtitle}</p>}
+              <h1>{clipMode ? text.clip : kind === 'launch-assistant' ? <>{text.title}{text.accent && ` ${text.accent}`}</> : text[tabKey[kind]]}</h1>
+              {clipMode ? <p>{text.clipTagline}</p> : kind === 'launch-assistant' && <p>{text.subtitle}</p>}
             </section>
-            <nav className="mode-nav" aria-label={text.examples}>
-              {available.map(mode => <button type="button" key={mode} onClick={() => changeKind(mode)}
-                disabled={locked} aria-pressed={kind === mode}><Icon name={mode} />{text[tabKey[mode]]}</button>)}
-            </nav>
+            <div className="mode-tabs">
+              <nav className="mode-nav" aria-label={text.examples}>
+                {available.map(mode => <button type="button" key={mode} onClick={() => changeKind(mode)}
+                  disabled={locked} aria-pressed={kind === mode && !clipMode}><Icon name={mode} />{text[tabKey[mode]]}</button>)}
+              </nav>
+              <button type="button" className="mode-tab" onClick={openClip} disabled={locked} aria-pressed={clipMode}>
+                <Icon name="scissors" />{text.clip}
+              </button>
+            </div>
             {hasLive && <button type="button" className="text-button media-toggle" disabled={locked}
               onClick={() => { if (ownerMedia && !live) setKind('launch-assistant'); setShowSample(live) }}>{live ? ui.tryDemo : ui.backToLive}</button>}
             {hasLive && config?.media && <div hidden={!live}>
               <MediaStudio config={config.media} kind={kind} locale={locale} analytics={skipAnalytics ? undefined : config.analytics?.siteKey} />
             </div>}
-            {!live && <>
+            {!live && (clipMode
+              ? <ClipPanel locale={locale} locked={locked} />
+              : <>
               <form className="composer" onSubmit={generate}>
                 <label htmlFor="brief">{text.brief}</label>
                 <textarea ref={introInput} id="brief" value={intro} onChange={event => setIntro(event.target.value)}
@@ -429,7 +447,7 @@ export function StudioApp() {
                     try { window.sessionStorage.setItem('starter.analyticsSkipped', 'true') } catch { /* Optional preference. */ }
                   }}>{text.skip}</button>
                 </aside>}
-            </>}
+            </>)}
           </>}
       </main>
     </div>
