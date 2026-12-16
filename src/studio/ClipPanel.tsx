@@ -15,6 +15,15 @@ interface ClipPresetInfo {
   recMaxSec: number
 }
 
+interface ClipGenre {
+  id: string
+  label: string
+  hint: string
+}
+
+/** 用户自定义词表（按节拍类型分组） */
+type CustomBeats = Partial<Record<'setup' | 'false_solution' | 'real_problem' | 'landing' | 'hook', string[]>>
+
 interface ClipOutput {
   platform: string
   /** 第几条（同一平台可能有多条：完整版 + 爆点版） */
@@ -106,6 +115,10 @@ export function ClipPanel({ locale, locked }: { locale: Locale; locked: boolean 
   const [platforms, setPlatforms] = useState<ClipPresetInfo[]>([])
   const [entitlement, setEntitlement] = useState<ClipEntitlement | null>(null)
   const [platform, setPlatform] = useState<ClipPlatform>('douyin')
+  const [genres, setGenres] = useState<ClipGenre[]>([])
+  const [genre, setGenre] = useState('general')
+  const [customBeats, setCustomBeats] = useState<CustomBeats>({})
+  const [showCustom, setShowCustom] = useState(false)
   const [intro, setIntro] = useState('')
   const [plan, setPlan] = useState<ClipPlan | null>(null)
   const [job, setJob] = useState<ClipJob | null>(null)
@@ -118,11 +131,16 @@ export function ClipPanel({ locale, locked }: { locale: Locale; locked: boolean 
     fetch('/api/clip/presets')
       .then(async response => {
         if (!response.ok) throw new Error('presets')
-        return response.json() as Promise<{ platforms: ClipPresetInfo[]; entitlement: ClipEntitlement }>
+        return response.json() as Promise<{
+          platforms: ClipPresetInfo[]
+          genres: ClipGenre[]
+          entitlement: ClipEntitlement
+        }>
       })
       .then(data => {
         if (!active) return
         setPlatforms(data.platforms)
+        setGenres(data.genres ?? [])
         setEntitlement(data.entitlement)
       })
       .catch(() => {
@@ -159,7 +177,7 @@ export function ClipPanel({ locale, locked }: { locale: Locale; locked: boolean 
     setError(null)
     setCopied(null)
     try {
-      const data = await post('/api/clip/plan', { platform, intro })
+      const data = await post('/api/clip/plan', { platform, intro, genre, customBeats })
       setPlan((data.plan as ClipPlan) ?? null)
       setJob(null)
     } catch (failure) {
@@ -175,7 +193,7 @@ export function ClipPanel({ locale, locked }: { locale: Locale; locked: boolean 
     setError(null)
     setCopied(null)
     try {
-      const data = await post('/api/clip/render', { platform, intro })
+      const data = await post('/api/clip/render', { platform, intro, genre, customBeats })
       setJob(data as unknown as ClipJob)
       setPlan((data.plan as ClipPlan) ?? plan)
     } catch (failure) {
@@ -231,6 +249,36 @@ export function ClipPanel({ locale, locked }: { locale: Locale; locked: boolean 
       </button>
       <p className="clip-note">{text.clipSubscribeNote}</p>
     </section> : <>
+      {genres.length > 0 && <div className="clip-genre">
+        <label className="clip-label" htmlFor="clip-genre-select">{text.clipGenre}</label>
+        <select id="clip-genre-select" value={genre} onChange={event => setGenre(event.target.value)}>
+          {genres.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+        </select>
+        {genres.find(item => item.id === genre)?.hint
+          ? <span className="clip-genre-hint">{genres.find(item => item.id === genre)?.hint}</span>
+          : null}
+        <button type="button" className="text-button" onClick={() => setShowCustom(value => !value)}>
+          {showCustom ? text.clipCustomHide : text.clipCustom}
+        </button>
+      </div>}
+      {showCustom && <div className="clip-custom">
+        <p className="clip-custom-hint">{text.clipCustomHint}</p>
+        {(['setup', 'false_solution', 'real_problem', 'landing', 'hook'] as const).map(type => (
+          <div key={type} className="clip-custom-row">
+            <label className="clip-label" htmlFor={`clip-custom-${type}`}>{text[`clipBeat_${type}` as const]}</label>
+            <input
+              id={`clip-custom-${type}`}
+              type="text"
+              value={(customBeats[type] ?? []).join('、')}
+              placeholder={text.clipCustomPlaceholder}
+              onChange={event => {
+                const words = event.target.value.split(/[、,，\s]+/).map(word => word.trim()).filter(Boolean)
+                setCustomBeats(current => ({ ...current, [type]: words }))
+              }}
+            />
+          </div>
+        ))}
+      </div>}
       <label className="clip-label" htmlFor="clip-brief">{text.brief}</label>
       <textarea id="clip-brief" value={intro} onChange={event => setIntro(event.target.value)}
         maxLength={500} rows={3} disabled={busy !== null || locked}
@@ -261,6 +309,10 @@ export function ClipPanel({ locale, locked }: { locale: Locale; locked: boolean 
         <h2>{text.clipCurve}</h2>
         <span>{text.clipBeatMode}</span>
       </div>}
+      {plan.dictionary && <p className="clip-dictionary">
+        {text.clipDictionary}: {plan.dictionary.label}
+        {plan.dictionary.customCount > 0 ? ` · ${text.clipCustomCount} ${plan.dictionary.customCount}` : ''}
+      </p>}
       <BeatCurveView plan={plan} label={text.clipCurve} />
       <ol className="clip-segments">{plan.segments.map(segment => <li key={segment.index} className="clip-segment">
         <span className="clip-time">{seconds(segment.start)} – {seconds(segment.end)}</span>

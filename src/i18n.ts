@@ -19,6 +19,8 @@ const keys = [
   'clipFps', 'clipSubtitlePos', 'clipSubscribe', 'clipSubscribeNote', 'clipPriceUnit', 'clipEmpty', 'clipFailed',
   // M4：爆点曲线与选段策略 —— 一律追加在末尾，位置参数才不会错位
   'clipCurve', 'clipBeatMode',
+  // M5：题材节拍词表 —— 一律追加在末尾，位置参数才不会错位
+  'clipGenre', 'clipCustom', 'clipCustomHide', 'clipCustomHint', 'clipCustomPlaceholder', 'clipDictionary', 'clipCustomCount', 'clipBeat_setup', 'clipBeat_false_solution', 'clipBeat_real_problem', 'clipBeat_landing', 'clipBeat_hook',
 ] as const
 
 type TextKey = typeof keys[number]
@@ -49,6 +51,7 @@ export const translations = {
     'Subscribe to unlock', 'This deployment has no billing wired up yet. Install the commerce module to subscribe.',
     'CNY per month', 'No plan yet. Write one line of premise and build the cut plan.', 'The clip job failed. Please try again.',
     'Beat curve', 'Picked by story beat',
+    'Genre', 'Custom words', 'Hide custom words', 'Add your own hook words, separated by 、 or spaces. They are merged on top of the genre dictionary.', 'e.g. 心跳、消失', 'Beat dictionary', 'custom words', 'Setup (the incident)', 'False solution', 'Real problem (the twist)', 'Landing (the line)', 'Next-episode hook',
   ),
   zh: labels(
     '短剧工作台', '试试示例', '演示模式', '想拍什么短剧？', '说清设定就够了', '一句话创意进去，分镜、首帧、配音、15 秒成片出来。',
@@ -68,6 +71,7 @@ export const translations = {
     '订阅解锁', '当前部署未接入订阅支付，装上 commerce 模块后即可开通。',
     '元/月', '还没有方案。填一句剧情设定，点「生成剪辑方案」。', '一键剪辑失败，请重试。',
     '爆点曲线', '按剧情节拍选段',
+    '题材', '自定义词', '收起自定义词', '填你自己的钩子词，用「、」或空格分隔。会叠加在题材词表之上。', '例：心跳、消失', '节拍词表', '个自定义词', '立靶子（出事）', '假解决', '真问题（反转）', '落点（金句）', '催更钩子',
   ),
   ja: labels(
     'ローンチアシスタント', 'サンプルを試す', 'デモモード', 'どんな製品を公開しますか？', '', '製品を一文で紹介すると、ポスター、15 秒のナレーション動画、素材一式をプレビューできます。',
@@ -87,6 +91,7 @@ export const translations = {
     'Subscribe to unlock', 'This deployment has no billing wired up yet. Install the commerce module to subscribe.',
     'CNY per month', 'No plan yet. Write one line of premise and build the cut plan.', 'The clip job failed. Please try again.',
     'Beat curve', 'Picked by story beat',
+    'Genre', 'Custom words', 'Hide custom words', 'Add your own hook words, separated by 、 or spaces. They are merged on top of the genre dictionary.', 'e.g. 心跳、消失', 'Beat dictionary', 'custom words', 'Setup (the incident)', 'False solution', 'Real problem (the twist)', 'Landing (the line)', 'Next-episode hook',
   ),
   ko: labels(
     '출시 도우미', '예제 체험', '데모 모드', '어떤 제품을', '출시하시나요?', '제품을 한 문장으로 소개하고 포스터, 15초 내레이션 영상, 출시 자료를 미리 보세요.',
@@ -106,6 +111,7 @@ export const translations = {
     'Subscribe to unlock', 'This deployment has no billing wired up yet. Install the commerce module to subscribe.',
     'CNY per month', 'No plan yet. Write one line of premise and build the cut plan.', 'The clip job failed. Please try again.',
     'Beat curve', 'Picked by story beat',
+    'Genre', 'Custom words', 'Hide custom words', 'Add your own hook words, separated by 、 or spaces. They are merged on top of the genre dictionary.', 'e.g. 心跳、消失', 'Beat dictionary', 'custom words', 'Setup (the incident)', 'False solution', 'Real problem (the twist)', 'Landing (the line)', 'Next-episode hook',
   ),
   de: labels(
     'Launch-Assistent', 'Beispiel ausprobieren', 'Demomodus', 'Welches Produkt', 'stellst du vor?', 'Aus einem Satz werden ein Poster, ein vertonter 15-Sekunden-Film und ein Launch-Paket.',
@@ -125,6 +131,7 @@ export const translations = {
     'Subscribe to unlock', 'This deployment has no billing wired up yet. Install the commerce module to subscribe.',
     'CNY per month', 'No plan yet. Write one line of premise and build the cut plan.', 'The clip job failed. Please try again.',
     'Beat curve', 'Picked by story beat',
+    'Genre', 'Custom words', 'Hide custom words', 'Add your own hook words, separated by 、 or spaces. They are merged on top of the genre dictionary.', 'e.g. 心跳、消失', 'Beat dictionary', 'custom words', 'Setup (the incident)', 'False solution', 'Real problem (the twist)', 'Landing (the line)', 'Next-episode hook',
   ),
   fr: labels(
     'Assistant de lancement', 'Essayer un exemple', 'Mode démo', 'Quel produit', 'lancez-vous ?', 'Une phrase suffit pour obtenir une affiche, un film narré de 15 secondes et un kit de lancement.',
@@ -144,6 +151,7 @@ export const translations = {
     'Subscribe to unlock', 'This deployment has no billing wired up yet. Install the commerce module to subscribe.',
     'CNY per month', 'No plan yet. Write one line of premise and build the cut plan.', 'The clip job failed. Please try again.',
     'Beat curve', 'Picked by story beat',
+    'Genre', 'Custom words', 'Hide custom words', 'Add your own hook words, separated by 、 or spaces. They are merged on top of the genre dictionary.', 'e.g. 心跳、消失', 'Beat dictionary', 'custom words', 'Setup (the incident)', 'False solution', 'Real problem (the twist)', 'Landing (the line)', 'Next-episode hook',
   ),
   es: labels(
     'Asistente de lanzamiento', 'Probar un ejemplo', 'Modo de demostración', '¿Qué producto', 'vas a lanzar?', 'Una frase se convierte en un cartel, un vídeo narrado de 15 segundos y un kit de lanzamiento.',
@@ -163,6 +171,7 @@ export const translations = {
     'Subscribe to unlock', 'This deployment has no billing wired up yet. Install the commerce module to subscribe.',
     'CNY per month', 'No plan yet. Write one line of premise and build the cut plan.', 'The clip job failed. Please try again.',
     'Beat curve', 'Picked by story beat',
+    'Genre', 'Custom words', 'Hide custom words', 'Add your own hook words, separated by 、 or spaces. They are merged on top of the genre dictionary.', 'e.g. 心跳、消失', 'Beat dictionary', 'custom words', 'Setup (the incident)', 'False solution', 'Real problem (the twist)', 'Landing (the line)', 'Next-episode hook',
   ),
   pt: labels(
     'Assistente de lançamento', 'Experimentar um exemplo', 'Modo de demonstração', 'Que produto', 'vai lançar?', 'Uma frase transforma-se num cartaz, num vídeo narrado de 15 segundos e num kit de lançamento.',
@@ -182,6 +191,7 @@ export const translations = {
     'Subscribe to unlock', 'This deployment has no billing wired up yet. Install the commerce module to subscribe.',
     'CNY per month', 'No plan yet. Write one line of premise and build the cut plan.', 'The clip job failed. Please try again.',
     'Beat curve', 'Picked by story beat',
+    'Genre', 'Custom words', 'Hide custom words', 'Add your own hook words, separated by 、 or spaces. They are merged on top of the genre dictionary.', 'e.g. 心跳、消失', 'Beat dictionary', 'custom words', 'Setup (the incident)', 'False solution', 'Real problem (the twist)', 'Landing (the line)', 'Next-episode hook',
   ),
 } satisfies Record<Locale, Copy>
 

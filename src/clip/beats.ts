@@ -62,11 +62,12 @@ const BEAT_META: Record<BeatType, { label: string; weight: number }> = {
 }
 
 /** 各类节拍的触发短语。短语优先于单词 —— 单个「停」「走」太容易误命中。 */
-const BEAT_PHRASES: Record<BeatType, string[]> = {
+/** 基础词表 —— 通用中文短剧。题材词表在 beat-dictionary.ts 里叠加。 */
+export const BASE_PHRASES: Record<BeatType, string[]> = {
   setup: [
     '急刹', '急停', '猛踩', '突然', '忽然', '竟然', '居然', '不对劲', '怎么回事',
     '消失', '不见了', '没了', '静音', '安静得', '诡异', '怪了', '愣住', '卡在',
-    '停在十二点', '是死', '不对劲', '凭空',
+    '停在十二点', '是死', '凭空',
   ],
   false_solution: [
     '可用一次', '就能', '只要', '终于', '办法', '有救', '看清', '解锁', '亮了一下',
@@ -86,6 +87,35 @@ const BEAT_PHRASES: Record<BeatType, string[]> = {
   ],
 }
 
+/** 生效中的词表：每类节拍的触发短语 */
+export interface BeatDictionary {
+  phrases: Record<BeatType, string[]>
+  weights: Record<BeatType, number>
+  /** 词表来源说明（界面显示用） */
+  label: string
+}
+
+/** 基础词表（未叠加任何题材） */
+export function baseDictionary(): BeatDictionary {
+  return {
+    phrases: {
+      setup: [...BASE_PHRASES.setup],
+      false_solution: [...BASE_PHRASES.false_solution],
+      real_problem: [...BASE_PHRASES.real_problem],
+      landing: [...BASE_PHRASES.landing],
+      hook: [...BASE_PHRASES.hook],
+    },
+    weights: {
+      setup: BEAT_META.setup.weight,
+      false_solution: BEAT_META.false_solution.weight,
+      real_problem: BEAT_META.real_problem.weight,
+      landing: BEAT_META.landing.weight,
+      hook: BEAT_META.hook.weight,
+    },
+    label: '通用',
+  }
+}
+
 /** 同类型的节拍在这个窗口内合并（秒）—— 避免「三连靶子」把片子切碎 */
 const MERGE_WINDOW_SEC = 6
 
@@ -100,20 +130,23 @@ export function beatLabel(type: BeatType): string {
  * 识别节拍。
  * 一条字幕最多算一个节拍（取命中最强的类型），但可以记录多个命中词。
  */
-export function detectBeats(cues: BeatCue[]): Beat[] {
+export function detectBeats(cues: BeatCue[], dictionary?: BeatDictionary): Beat[] {
+  const dict = dictionary ?? baseDictionary()
   const raw: Beat[] = []
   for (const cue of cues) {
     const text = cue.text
     const hits: { type: BeatType; word: string }[] = []
-    for (const type of Object.keys(BEAT_PHRASES) as BeatType[]) {
-      for (const phrase of BEAT_PHRASES[type]) {
-        if (text.includes(phrase)) hits.push({ type, word: phrase })
+    for (const type of Object.keys(dict.phrases) as BeatType[]) {
+      for (const phrase of dict.phrases[type]) {
+        if (phrase && text.includes(phrase)) hits.push({ type, word: phrase })
       }
     }
     if (!hits.length) continue
 
     // 同一条字幕里多个类型命中时，取「命中词最长 + 权重最高」的那个
-    hits.sort((a, b) => b.word.length - a.word.length || BEAT_META[b.type].weight - BEAT_META[a.type].weight)
+    hits.sort(
+      (a, b) => b.word.length - a.word.length || dict.weights[b.type] - dict.weights[a.type],
+    )
     const best = hits[0]
     const matched = hits.filter(h => h.type === best.type).map(h => h.word)
     // 同一类型命中多个不同短语 → 更可能是真的重点，权重微增
@@ -126,7 +159,7 @@ export function detectBeats(cues: BeatCue[]): Beat[] {
       cueIndex: cue.index,
       text,
       matched,
-      weight: Number((BEAT_META[best.type].weight + bonus).toFixed(3)),
+      weight: Number((dict.weights[best.type] + bonus).toFixed(3)),
     })
   }
   return mergeBeats(raw)

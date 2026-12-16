@@ -20,6 +20,7 @@ import {
   type Beat,
   type BeatCue,
 } from './beats'
+import { resolveDictionary, type CustomBeats } from './beat-dictionary'
 
 export interface ClipCue {
   start: number
@@ -114,6 +115,14 @@ export interface ClipPlan {
   beatCurve: { step: number; values: number[]; max: number } | null
   /** 选段方式：剧情节拍优先，识别不到才回退到通用切段 */
   strategy: 'beats' | 'generic'
+  /** 本次用的是哪套节拍词表（M5）—— 界面必须显示出来 */
+  dictionary: {
+    genreId: string
+    genreLabel: string
+    label: string
+    customCount: number
+    counts: Record<string, number>
+  }
 }
 
 /** 句末标点（中英文都要 —— 样片可能是英文） */
@@ -383,6 +392,10 @@ export interface PlanInput {
   premise?: string
   /** 期望导出的条数 */
   maxClips?: number
+  /** 题材 id（M5）：不同题材用不同钩子词表 */
+  genreId?: string | null
+  /** 用户自定义词（M5）：叠加在题材词表之上 */
+  customBeats?: CustomBeats | null
 }
 
 export function buildClipPlan(input: PlanInput): ClipPlan {
@@ -400,7 +413,9 @@ export function buildClipPlan(input: PlanInput): ClipPlan {
   // 读得出来就以节拍为边界切段（而不是按时间均分、也不是按说话人切）；
   // 读不出来才回退到通用切段，并如实标注用了哪条路径。
   const beatCues: BeatCue[] = cues.map((c, i) => ({ index: i, start: c.start, end: c.end, text: c.text }))
-  const beats = detectBeats(beatCues)
+  // M5：词表 = 基础 ⊕ 题材 ⊕ 用户自定义
+  const dictionary = resolveDictionary({ genreId: input.genreId, custom: input.customBeats })
+  const beats = detectBeats(beatCues, dictionary)
   const beatCurve = beats.length ? buildBeatCurve(beats, duration) : null
   const beatSegments = beats.length
     ? planBeatSegments(beatCues, beats, { wanted, minSec: preset.minSec, durationSec: duration })
@@ -585,6 +600,13 @@ export function buildClipPlan(input: PlanInput): ClipPlan {
     beats,
     beatCurve: beatCurve ? { step: beatCurve.step, values: beatCurve.values, max: beatCurve.max } : null,
     strategy: beatSegments && beatSegments.length ? 'beats' : 'generic',
+    dictionary: {
+      genreId: dictionary.genreId,
+      genreLabel: dictionary.genreLabel,
+      label: dictionary.label,
+      customCount: dictionary.customCount,
+      counts: dictionary.counts as unknown as Record<string, number>,
+    },
   }
 }
 

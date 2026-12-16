@@ -10,6 +10,8 @@
  * 协议见 docs/clip-render-contract.md。
  */
 
+import { BEAT_GENRES, type CustomBeats } from './clip/beat-dictionary'
+import type { BeatType } from './clip/beats'
 import { clipEntitlement, type ClipEntitlement } from './clip/entitlement'
 import { buildClipPlan, parseVtt, type ClipPlan } from './clip/plan'
 import { CLIP_PLATFORMS, PLATFORM_PRESETS, type ClipPlatform } from './clip/presets'
@@ -167,6 +169,35 @@ function readMaxClips(body: Record<string, unknown> | null): number | undefined 
   return Math.max(1, Math.min(3, Math.floor(value)))
 }
 
+/** 题材 id（未知 id 会回退到通用，界面会显示实际用的那套） */
+function readGenreId(body: Record<string, unknown> | null): string | undefined {
+  const value = body?.genre
+  if (typeof value !== 'string') return undefined
+  return value.trim().slice(0, 32) || undefined
+}
+
+/**
+ * 用户自定义词表：{ setup: ['...'], real_problem: ['...'] }
+ * 每个词条 ≤ 16 字、每类 ≤ 20 个 —— 超限就截断，不报错也不静默吞掉。
+ */
+function readCustomBeats(body: Record<string, unknown> | null): CustomBeats | undefined {
+  const raw = body?.customBeats
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const types: BeatType[] = ['setup', 'false_solution', 'real_problem', 'landing', 'hook']
+  const out: CustomBeats = {}
+  for (const type of types) {
+    const list = (raw as Record<string, unknown>)[type]
+    if (!Array.isArray(list)) continue
+    const words = list
+      .filter((item): item is string => typeof item === 'string')
+      .map(item => item.trim().slice(0, 16))
+      .filter(Boolean)
+      .slice(0, 20)
+    if (words.length) out[type] = words
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
 /**
  * 渲染机地址。
  *
@@ -246,6 +277,8 @@ async function buildPlan(
   platform: ClipPlatform,
   intro: string,
   maxClips?: number,
+  genreId?: string,
+  customBeats?: CustomBeats,
 ): Promise<ClipPlan> {
   const captions = await env.ASSETS.fetch(new Request(new URL(SAMPLE_CAPTIONS_PATH, url)))
   if (!captions.ok) throw new Error('样片字幕读取失败，无法生成剪辑方案。')
@@ -258,6 +291,8 @@ async function buildPlan(
     sourceName: SAMPLE_SOURCE_NAME,
     premise: intro,
     maxClips,
+    genreId,
+    customBeats,
   })
 }
 
@@ -315,6 +350,8 @@ export async function clipPresets(request: Request, env: ClipEnv, signedIn: Sign
   if (!await signedIn(request)) return json({ error: 'sign_in_required' }, 401)
   const entitlement = await clipAccess(request, env)
   return json({
+    // M5：可选的题材节拍词表
+    genres: BEAT_GENRES.map(genre => ({ id: genre.id, label: genre.label, hint: genre.hint })),
     platforms: CLIP_PLATFORMS.map(id => {
       const preset = PLATFORM_PRESETS[id]
       return {
@@ -348,7 +385,15 @@ export async function clipPlan(
     return json({ error: 'subscription_required', entitlement }, 402)
   }
   try {
-    const plan = await buildPlan(env, url, platform, readIntro(body), readMaxClips(body))
+    const plan = await buildPlan(
+      env,
+      url,
+      platform,
+      readIntro(body),
+      readMaxClips(body),
+      readGenreId(body),
+      readCustomBeats(body),
+    )
     return json({ plan, warnings: plan.warnings })
   } catch (error) {
     return json({

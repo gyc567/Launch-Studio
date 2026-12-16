@@ -511,3 +511,45 @@ audio { max-width: 100%; }
   color: var(--primary, #f60);
   font-size: 12px;
 }
+
+/* 一键剪辑 · 题材词表（M5） */
+.clip-genre {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.clip-genre select {
+  padding: 4px 8px;
+}
+.clip-genre-hint {
+  font-size: 12px;
+  color: var(--muted, #8a8f98);
+}
+.clip-custom {
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.25));
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+.clip-custom-hint {
+  font-size: 12px;
+  color: var(--muted, #8a8f98);
+  margin: 0 0 8px;
+}
+.clip-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.clip-custom-row input {
+  flex: 1;
+  min-width: 0;
+}
+.clip-dictionary {
+  font-size: 12px;
+  color: var(--muted, #8a8f98);
+  margin: 0 0 8px;
+}
