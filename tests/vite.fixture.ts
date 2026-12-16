@@ -49,6 +49,10 @@ export default defineConfig(({ command }) => {
                 TEST_PROTECTION: bindings.text('true'),
                 OFFICIAL_DEMO: bindings.text(String('officialDemo' in site && site.officialDemo === true)),
                 VERSION_READ_TOKEN: bindings.text(versionToken),
+                // 本地 D1（一键剪辑词表）：E2E 里要能真的存进去再读回来
+                ...(process.env.STARTER_RATE_LIMIT_DB_ID?.trim()
+                  ? { RATE_LIMIT_DB: bindings.d1({ id: process.env.STARTER_RATE_LIMIT_DB_ID.trim() }) }
+                  : {}),
                 PUBLIC_AGENT_GUIDE: bindings.text('true'),
                 A7S_ENABLED: bindings.text('true'),
                 A7S_DOMAIN: bindings.text('127.0.0.1'),

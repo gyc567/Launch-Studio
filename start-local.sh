@@ -13,6 +13,17 @@ export NVM_DIR="$HOME/.nvm"
 . "$NVM_DIR/nvm.sh"
 nvm use 24 >/dev/null
 
+# 本地 D1（限流计数 + 一键剪辑词表）：
+# cloudflare.config.ts 是在**构建期**读 process.env 的，
+# 而 .dev.vars 是运行时变量 —— 所以这里必须把 id 导出成进程环境变量，绑定才生效。
+if [ -f .dev.vars ]; then
+  DB_ID=$(grep '^STARTER_RATE_LIMIT_DB_ID=' .dev.vars | cut -d= -f2- | tr -d '\r')
+  if [ -n "$DB_ID" ]; then
+    export STARTER_RATE_LIMIT_DB_ID="$DB_ID"
+    echo "  本地 D1: $DB_ID"
+  fi
+fi
+
 if [ ! -f .dev.vars ]; then
   echo "❌ 缺 .dev.vars（本地预览用的虚构 secret）"
   echo "   需要两个值：DEMO_ACCESS_CODE（≥24 字符）、SESSION_SECRET（≥32 字符）"

@@ -12,6 +12,15 @@
 
 import { BEAT_GENRES, type CustomBeats } from './clip/beat-dictionary'
 import type { BeatType } from './clip/beats'
+import { sign, verify } from './session-crypto'
+import {
+  dictionaryAvailable,
+  normalizeCustomBeats,
+  normalizeGenre,
+  readDictionary,
+  writeDictionary,
+  type ClipStoreEnv,
+} from './clip/store'
 import { clipEntitlement, type ClipEntitlement } from './clip/entitlement'
 import { buildClipPlan, parseVtt, type ClipPlan } from './clip/plan'
 import { CLIP_PLATFORMS, PLATFORM_PRESETS, type ClipPlatform } from './clip/presets'
@@ -345,6 +354,100 @@ function toRenderPlan(plan: ClipPlan, sourceUrl: string) {
 /* -------------------------------------------------------------------------- */
 /* 路由                                                                       */
 /* -------------------------------------------------------------------------- */
+
+/** 词表归属用的浏览器身份（与 demo 会话分开 —— 演示口令是共享的，不能当身份用） */
+const profileCookie = 'clip_profile'
+const profileTtl = 60 * 60 * 24 * 180
+
+async function profileKey(request: Request, env: ClipEnv, url: URL): Promise<{ key: string; setCookie?: string }> {
+  const raw = request.headers.get('cookie')?.split(';').map(value => value.trim())
+    .find(value => value.startsWith(profileCookie + '='))?.slice(profileCookie.length + 1)
+  if (raw && env.SESSION_SECRET) {
+    const [expiry, nonce, signature] = raw.split('.')
+    if (/^\d{10}$/.test(expiry ?? '') && /^[a-f0-9-]{36}$/.test(nonce ?? '') && signature &&
+      Number(expiry) > Date.now() / 1000) {
+      const ok = await verify(env.SESSION_SECRET, expiry + '.' + nonce, signature)
+      if (ok) return { key: nonce }
+    }
+  }
+  // 新身份：随机 uuid + 签名，签名密钥缺失时用固定的本地键（仅本地演示）
+  const nonce = crypto.randomUUID()
+  if (!env.SESSION_SECRET) return { key: `local-${nonce}` }
+  const expiry = String(Math.floor(Date.now() / 1000) + profileTtl)
+  const signature = await sign(env.SESSION_SECRET, expiry + '.' + nonce)
+  const value = `${expiry}.${nonce}.${signature}`
+  const secure = url.protocol === 'https:' ? '; Secure' : ''
+  return {
+    key: nonce,
+    setCookie: `${profileCookie}=${value}; Max-Age=${profileTtl}; Path=/; HttpOnly; SameSite=Lax${secure}`,
+  }
+}
+
+/** 读回用户保存的词表 */
+export async function clipDictionary(request: Request, env: ClipEnv, url: URL, signedIn: SignedIn): Promise<Response> {
+  if (!await signedIn(request)) return json({ error: 'sign_in_required' }, 401)
+  if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405)
+  const store = env as unknown as ClipStoreEnv
+  if (!dictionaryAvailable(store)) {
+    // 没有 D1 → 如实说明「没存」，界面据此退回浏览器本地保存
+    return json({
+      stored: false,
+      reason: 'd1_not_configured',
+      message: '当前部署未配置数据库，词表只会保存在本机浏览器。',
+      genreId: 'general',
+      customBeats: {},
+    })
+  }
+  const profile = await profileKey(request, env, url)
+  const record = await readDictionary(store, profile.key)
+  const headers = profile.setCookie ? { 'Set-Cookie': profile.setCookie } : undefined
+  if (!record) {
+    return json(
+      { stored: false, reason: 'not_saved_yet', genreId: 'general', customBeats: {}, updatedAt: 0 },
+      200,
+      headers,
+    )
+  }
+  return json(
+    { stored: true, genreId: record.genreId, customBeats: record.customBeats, updatedAt: record.updatedAt },
+    200,
+    headers,
+  )
+}
+
+/** 保存用户词表 */
+export async function clipDictionarySave(request: Request, env: ClipEnv, url: URL, signedIn: SignedIn): Promise<Response> {
+  if (!await signedIn(request)) return json({ error: 'sign_in_required' }, 401)
+  if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405)
+  if (request.headers.get('origin') !== url.origin) return json({ error: 'forbidden' }, 403)
+  const store = env as unknown as ClipStoreEnv
+  if (!dictionaryAvailable(store)) {
+    return json({
+      stored: false,
+      reason: 'd1_not_configured',
+      message: '当前部署未配置数据库，词表只会保存在本机浏览器。',
+    }, 501)
+  }
+  const body = await readJson(request)
+  const profile = await profileKey(request, env, url)
+  try {
+    const record = await writeDictionary(store, profile.key, {
+      genreId: normalizeGenre(body?.genre),
+      customBeats: normalizeCustomBeats(body?.customBeats),
+    })
+    return json(
+      { stored: true, ...record },
+      200,
+      profile.setCookie ? { 'Set-Cookie': profile.setCookie } : undefined,
+    )
+  } catch (error) {
+    return json({
+      stored: false,
+      reason: 'write_failed',
+      message: error instanceof Error ? error.message : '词表保存失败。',
+    }, 500)
+  }
+}
 
 export async function clipPresets(request: Request, env: ClipEnv, signedIn: SignedIn): Promise<Response> {
   if (!await signedIn(request)) return json({ error: 'sign_in_required' }, 401)

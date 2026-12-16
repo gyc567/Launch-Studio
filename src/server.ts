@@ -1,7 +1,8 @@
 import handler from '@tanstack/react-start/server-entry'
 import { starter } from './starter-meta'
 import { assets, modes, resultAssets, type Asset, type StudioMode } from './catalog'
-import { clipJob, clipOutput, clipPlan, clipPresets, clipRender, verifyClipSourceToken } from './clip-api'
+import { clipDictionary, clipDictionarySave, clipJob, clipOutput, clipPlan, clipPresets, clipRender, verifyClipSourceToken } from './clip-api'
+import { sign, verify } from './session-crypto'
 import { installed } from './features'
 import { generateDemo } from './live-provider'
 import { agentGuide } from './agent-docs'
@@ -76,24 +77,6 @@ function access(request: Request, env: Env) {
   if ((env.DEMO_ACCESS_CODE?.length ?? 0) >= 24 &&
       (env.SESSION_SECRET?.length ?? 0) >= 32) return 'code'
   return 'unavailable'
-}
-
-async function key(secret: string) {
-  return crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify'])
-}
-
-function decode(value: string) {
-  try { return Uint8Array.from(atob(value), char => char.charCodeAt(0)) }
-  catch { return new Uint8Array() }
-}
-
-async function sign(secret: string, body: string) {
-  const signature = await crypto.subtle.sign('HMAC', await key(secret), encoder.encode(body))
-  return btoa(String.fromCharCode(...new Uint8Array(signature)))
-}
-
-async function verify(secret: string, body: string, signature: string) {
-  return crypto.subtle.verify('HMAC', await key(secret), decode(signature), encoder.encode(body))
 }
 
 async function signedIn(request: Request, env: Env) {
@@ -183,6 +166,12 @@ async function api(request: Request, env: Env, url: URL): Promise<Response> {
     const signed = (req: Request) => signedIn(req, env)
     if (path === '/api/clip/presets' && request.method === 'GET') {
       return clipPresets(request, env, signed)
+    }
+    if (path === '/api/clip/dictionary' && request.method === 'GET') {
+      return clipDictionary(request, env, url, signed)
+    }
+    if (path === '/api/clip/dictionary' && request.method === 'POST') {
+      return clipDictionarySave(request, env, url, signed)
     }
     if (path === '/api/clip/plan' && request.method === 'POST') {
       return clipPlan(request, env, url, signed)

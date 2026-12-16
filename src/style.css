@@ -553,3 +553,8 @@ audio { max-width: 100%; }
   color: var(--muted, #8a8f98);
   margin: 0 0 8px;
 }
+/* 一键剪辑 · 词表状态（M6） */
+.clip-dict-state {
+  font-size: 12px;
+  color: var(--muted, #8a8f98);
+}

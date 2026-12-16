@@ -71,6 +71,47 @@ async function makePlan(page: Page) {
   await expect(page.locator('.clip-segment').first()).toBeVisible()
 }
 
+test.describe('一键剪辑 · 词表持久化（M6）', () => {
+  test('保存的题材与自定义词：刷新后还在', async ({ page }) => {
+    await openStudio(page)
+    await openClip(page)
+    // 题材下拉 + 自定义词
+    await page.locator('#clip-genre-select').selectOption('revenge')
+    await page.getByRole('button', { name: english.clipCustom }).click()
+    await page.locator('#clip-custom-real_problem').fill('欠我的、该还了')
+    await page.getByRole('button', { name: english.clipSave }).click()
+    // 等保存结果出来（保存是异步的，不等就会读到还没写进去的状态）
+    await expect(page.locator('.clip-dict-state')).toHaveText(
+      new RegExp(`${english.clipSaved}|${english.clipDictionaryLocal}`),
+      { timeout: 15000 },
+    )
+
+    const response = await page.request.get('/api/clip/dictionary')
+    expect(response.ok()).toBeTruthy()
+    const body = (await response.json()) as {
+      stored?: boolean
+      reason?: string
+      genreId?: string
+      customBeats?: Record<string, string[]>
+    }
+    if (!body.stored) {
+      // 没配数据库 → 界面必须如实说明退回浏览器本地保存，不能假装存上了
+      test.skip(true, `词表未落库（${body.reason}）—— 界面已如实提示`)
+      return
+    }
+    expect(body.genreId).toBe('revenge')
+    expect(body.customBeats?.real_problem).toContain('欠我的')
+
+    // 刷新页面 → 词表要自己回来
+    await page.reload()
+    await expect(page.getByLabel(english.brief)).toBeVisible()
+    await openClip(page)
+    await expect(page.locator('#clip-genre-select')).toHaveValue('revenge')
+    await page.getByRole('button', { name: english.clipCustom }).click()
+    await expect(page.locator('#clip-custom-real_problem')).toHaveValue(/欠我的/)
+  })
+})
+
 test.describe('一键剪辑', () => {
   test('访问码登录后出现「一键剪辑」页签', async ({ page }) => {
     await openStudio(page)

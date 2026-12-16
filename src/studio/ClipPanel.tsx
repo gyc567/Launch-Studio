@@ -119,10 +119,12 @@ export function ClipPanel({ locale, locked }: { locale: Locale; locked: boolean 
   const [genre, setGenre] = useState('general')
   const [customBeats, setCustomBeats] = useState<CustomBeats>({})
   const [showCustom, setShowCustom] = useState(false)
+  const [dictionaryState, setDictionaryState] = useState<'unknown' | 'loaded' | 'saved' | 'local' | 'failed'>('unknown')
+  const [dictionaryNote, setDictionaryNote] = useState<string | null>(null)
   const [intro, setIntro] = useState('')
   const [plan, setPlan] = useState<ClipPlan | null>(null)
   const [job, setJob] = useState<ClipJob | null>(null)
-  const [busy, setBusy] = useState<'plan' | 'render' | null>(null)
+  const [busy, setBusy] = useState<'plan' | 'render' | 'save' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
 
@@ -149,6 +151,82 @@ export function ClipPanel({ locale, locked }: { locale: Locale; locked: boolean 
     return () => { active = false }
     // biome-ignore lint/correctness/useExhaustiveDependencies: 只在挂载时读一次门禁状态
   }, [])
+
+  // 读回上次保存的词表（M6）：刷新页面不丢用户的题材与自定义词
+  useEffect(() => {
+    let active = true
+    fetch('/api/clip/dictionary')
+      .then(async response => {
+        if (!response.ok) throw new Error('dictionary')
+        return response.json() as Promise<{
+          stored: boolean
+          reason?: string
+          message?: string
+          genreId?: string
+          customBeats?: CustomBeats
+        }>
+      })
+      .then(data => {
+        if (!active) return
+        if (data.stored) {
+          setGenre(data.genreId ?? 'general')
+          setCustomBeats(data.customBeats ?? {})
+          setDictionaryState('loaded')
+          return
+        }
+        if (data.reason === 'd1_not_configured') {
+          // 没有数据库 → 退回浏览器本地保存，并如实说明
+          const raw = window.localStorage.getItem('clip-dictionary')
+          if (raw) {
+            try {
+              const saved = JSON.parse(raw) as { genreId?: string; customBeats?: CustomBeats }
+              if (saved.genreId) setGenre(saved.genreId)
+              if (saved.customBeats) setCustomBeats(saved.customBeats)
+            } catch {
+              // 本地缓存坏了就当没有
+            }
+          }
+          setDictionaryState('local')
+          setDictionaryNote(data.message ?? null)
+          return
+        }
+        setDictionaryState('loaded')
+      })
+      .catch(() => {
+        if (active) setDictionaryState('failed')
+      })
+    return () => { active = false }
+    // biome-ignore lint/correctness/useExhaustiveDependencies: 只在挂载时读一次
+  }, [])
+
+  async function saveDictionary() {
+    if (busy) return
+    setBusy('save')
+    setError(null)
+    try {
+      const response = await fetch('/api/clip/dictionary', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ genre, customBeats }),
+      })
+      const data = (await response.json()) as { stored?: boolean; message?: string }
+      if (!response.ok || !data.stored) {
+        // 没存上 → 如实告知，并退回本地保存（不能假装存了）
+        window.localStorage.setItem('clip-dictionary', JSON.stringify({ genreId: genre, customBeats }))
+        setDictionaryState('local')
+        setDictionaryNote(data.message ?? null)
+        return
+      }
+      setDictionaryState('saved')
+      setDictionaryNote(null)
+    } catch {
+      window.localStorage.setItem('clip-dictionary', JSON.stringify({ genreId: genre, customBeats }))
+      setDictionaryState('local')
+      setDictionaryNote(null)
+    } finally {
+      setBusy(null)
+    }
+  }
 
   async function post(path: string, payload: Record<string, unknown>) {
     const response = await fetch(path, {
@@ -260,7 +338,14 @@ export function ClipPanel({ locale, locked }: { locale: Locale; locked: boolean 
         <button type="button" className="text-button" onClick={() => setShowCustom(value => !value)}>
           {showCustom ? text.clipCustomHide : text.clipCustom}
         </button>
+        <button type="button" className="text-button" onClick={saveDictionary} disabled={busy === 'save'}>
+          {busy === 'save' ? text.clipSaving : text.clipSave}
+        </button>
+        {dictionaryState === 'saved' && <span className="clip-dict-state">{text.clipSaved}</span>}
+        {dictionaryState === 'loaded' && <span className="clip-dict-state">{text.clipDictionaryLoaded}</span>}
+        {dictionaryState === 'local' && <span className="clip-dict-state">{text.clipDictionaryLocal}</span>}
       </div>}
+      {dictionaryNote && <p className="clip-custom-hint">{dictionaryNote}</p>}
       {showCustom && <div className="clip-custom">
         <p className="clip-custom-hint">{text.clipCustomHint}</p>
         {(['setup', 'false_solution', 'real_problem', 'landing', 'hook'] as const).map(type => (
