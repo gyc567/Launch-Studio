@@ -37,6 +37,59 @@ interface ClipJob {
   warnings?: string[]
 }
 
+/**
+ * 爆点曲线 —— 把「哪里有戏」画出来。
+ * 面积是节拍强度曲线（越高越炸），竖线是剪辑切点（落在剧情转折上）。
+ */
+function BeatCurveView({ plan, label }: { plan: ClipPlan; label: string }) {
+  const curve = plan.beatCurve
+  if (!curve || !curve.values.length) return null
+  const width = 100
+  const height = 28
+  const max = curve.max || 1
+  const points = curve.values
+    .map((value, index) => {
+      const x = (index / Math.max(curve.values.length - 1, 1)) * width
+      const y = height - (value / max) * height
+      return `${x.toFixed(2)},${y.toFixed(2)}`
+    })
+    .join(' ')
+  const total = curve.values.length * curve.step
+  // 切点标记要标**切点处**的节拍，而不是段内最强的那个
+  // （段的起点往往正是转折点，而段内最强节拍可能在段的末尾）
+  const cuts = plan.segments.map(segment => {
+    const at = segment.start
+    const near = plan.beats.find(b => Math.abs(b.at - at) <= 1.5)
+    return {
+      at,
+      label: near?.label ?? segment.beat?.label ?? '',
+      title: near?.text ?? segment.beat?.text ?? '',
+    }
+  })
+  return (
+    <div className="clip-curve">
+      <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" className="clip-curve-svg" role="img"
+        aria-label={label}>
+        <polyline points={points} fill="none" stroke="currentColor" strokeWidth="0.8" vectorEffect="non-scaling-stroke" />
+        {cuts.map(cut => {
+          const x = total > 0 ? (cut.at / total) * width : 0
+          return (
+            <line key={`${cut.at}-${cut.label}`} x1={x} y1="0" x2={x} y2={height}
+              stroke="var(--primary, #f60)" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+          )
+        })}
+      </svg>
+      <div className="clip-curve-cuts">
+        {cuts.map(cut => (
+          <span key={`${cut.at}-label`} className="clip-curve-cut" title={cut.title}>
+            {seconds(cut.at)} {cut.label}
+          </span>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function seconds(value: number) {
   return `${value.toFixed(2)}s`
 }
@@ -204,10 +257,16 @@ export function ClipPanel({ locale, locked }: { locale: Locale; locked: boolean 
         <h2>{text.clipSegments}</h2>
         <span>{text.clipCaptionCount} {plan.captions.length}</span>
       </div>
+      {plan.strategy === 'beats' && <div className="panel-heading">
+        <h2>{text.clipCurve}</h2>
+        <span>{text.clipBeatMode}</span>
+      </div>}
+      <BeatCurveView plan={plan} label={text.clipCurve} />
       <ol className="clip-segments">{plan.segments.map(segment => <li key={segment.index} className="clip-segment">
         <span className="clip-time">{seconds(segment.start)} – {seconds(segment.end)}</span>
         <span className="clip-duration">{text.clipDuration} {seconds(segment.duration)}</span>
         <span className="clip-score">{text.clipScore} {segment.score.toFixed(2)}</span>
+        {segment.beat && <span className="clip-beat">{segment.beat.label}</span>}
         <span className="clip-reason">{segment.reason}</span>
       </li>)}</ol>
       <div className="panel-heading">

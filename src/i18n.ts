@@ -17,6 +17,8 @@ const keys = [
   'clipCopyTitle', 'clipCopyDescription', 'clipCopyTags', 'clipCopyButton', 'clipCopied', 'clipWarnings',
   'clipOutput', 'clipDownloadKit', 'clipScore', 'clipDuration', 'clipDurationRange', 'clipFormat',
   'clipFps', 'clipSubtitlePos', 'clipSubscribe', 'clipSubscribeNote', 'clipPriceUnit', 'clipEmpty', 'clipFailed',
+  // M4：爆点曲线与选段策略 —— 一律追加在末尾，位置参数才不会错位
+  'clipCurve', 'clipBeatMode',
 ] as const
 
 type TextKey = typeof keys[number]
@@ -46,6 +48,7 @@ export const translations = {
     'Score', 'Duration', 'Duration range', 'Canvas', 'Frame rate', 'Caption position',
     'Subscribe to unlock', 'This deployment has no billing wired up yet. Install the commerce module to subscribe.',
     'CNY per month', 'No plan yet. Write one line of premise and build the cut plan.', 'The clip job failed. Please try again.',
+    'Beat curve', 'Picked by story beat',
   ),
   zh: labels(
     '短剧工作台', '试试示例', '演示模式', '想拍什么短剧？', '说清设定就够了', '一句话创意进去，分镜、首帧、配音、15 秒成片出来。',
@@ -64,6 +67,7 @@ export const translations = {
     '评分', '时长', '时长范围', '画幅', '帧率', '字幕位置',
     '订阅解锁', '当前部署未接入订阅支付，装上 commerce 模块后即可开通。',
     '元/月', '还没有方案。填一句剧情设定，点「生成剪辑方案」。', '一键剪辑失败，请重试。',
+    '爆点曲线', '按剧情节拍选段',
   ),
   ja: labels(
     'ローンチアシスタント', 'サンプルを試す', 'デモモード', 'どんな製品を公開しますか？', '', '製品を一文で紹介すると、ポスター、15 秒のナレーション動画、素材一式をプレビューできます。',
@@ -82,6 +86,7 @@ export const translations = {
     'Score', 'Duration', 'Duration range', 'Canvas', 'Frame rate', 'Caption position',
     'Subscribe to unlock', 'This deployment has no billing wired up yet. Install the commerce module to subscribe.',
     'CNY per month', 'No plan yet. Write one line of premise and build the cut plan.', 'The clip job failed. Please try again.',
+    'Beat curve', 'Picked by story beat',
   ),
   ko: labels(
     '출시 도우미', '예제 체험', '데모 모드', '어떤 제품을', '출시하시나요?', '제품을 한 문장으로 소개하고 포스터, 15초 내레이션 영상, 출시 자료를 미리 보세요.',
@@ -100,6 +105,7 @@ export const translations = {
     'Score', 'Duration', 'Duration range', 'Canvas', 'Frame rate', 'Caption position',
     'Subscribe to unlock', 'This deployment has no billing wired up yet. Install the commerce module to subscribe.',
     'CNY per month', 'No plan yet. Write one line of premise and build the cut plan.', 'The clip job failed. Please try again.',
+    'Beat curve', 'Picked by story beat',
   ),
   de: labels(
     'Launch-Assistent', 'Beispiel ausprobieren', 'Demomodus', 'Welches Produkt', 'stellst du vor?', 'Aus einem Satz werden ein Poster, ein vertonter 15-Sekunden-Film und ein Launch-Paket.',
@@ -118,6 +124,7 @@ export const translations = {
     'Score', 'Duration', 'Duration range', 'Canvas', 'Frame rate', 'Caption position',
     'Subscribe to unlock', 'This deployment has no billing wired up yet. Install the commerce module to subscribe.',
     'CNY per month', 'No plan yet. Write one line of premise and build the cut plan.', 'The clip job failed. Please try again.',
+    'Beat curve', 'Picked by story beat',
   ),
   fr: labels(
     'Assistant de lancement', 'Essayer un exemple', 'Mode démo', 'Quel produit', 'lancez-vous ?', 'Une phrase suffit pour obtenir une affiche, un film narré de 15 secondes et un kit de lancement.',
@@ -136,6 +143,7 @@ export const translations = {
     'Score', 'Duration', 'Duration range', 'Canvas', 'Frame rate', 'Caption position',
     'Subscribe to unlock', 'This deployment has no billing wired up yet. Install the commerce module to subscribe.',
     'CNY per month', 'No plan yet. Write one line of premise and build the cut plan.', 'The clip job failed. Please try again.',
+    'Beat curve', 'Picked by story beat',
   ),
   es: labels(
     'Asistente de lanzamiento', 'Probar un ejemplo', 'Modo de demostración', '¿Qué producto', 'vas a lanzar?', 'Una frase se convierte en un cartel, un vídeo narrado de 15 segundos y un kit de lanzamiento.',
@@ -154,6 +162,7 @@ export const translations = {
     'Score', 'Duration', 'Duration range', 'Canvas', 'Frame rate', 'Caption position',
     'Subscribe to unlock', 'This deployment has no billing wired up yet. Install the commerce module to subscribe.',
     'CNY per month', 'No plan yet. Write one line of premise and build the cut plan.', 'The clip job failed. Please try again.',
+    'Beat curve', 'Picked by story beat',
   ),
   pt: labels(
     'Assistente de lançamento', 'Experimentar um exemplo', 'Modo de demonstração', 'Que produto', 'vai lançar?', 'Uma frase transforma-se num cartaz, num vídeo narrado de 15 segundos e num kit de lançamento.',
@@ -172,6 +181,7 @@ export const translations = {
     'Score', 'Duration', 'Duration range', 'Canvas', 'Frame rate', 'Caption position',
     'Subscribe to unlock', 'This deployment has no billing wired up yet. Install the commerce module to subscribe.',
     'CNY per month', 'No plan yet. Write one line of premise and build the cut plan.', 'The clip job failed. Please try again.',
+    'Beat curve', 'Picked by story beat',
   ),
 } satisfies Record<Locale, Copy>
 

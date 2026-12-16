@@ -12,6 +12,14 @@
  */
 
 import { getPreset, type ClipPlatform, type PlatformPreset } from './presets'
+import {
+  buildBeatCurve,
+  describeBeat,
+  detectBeats,
+  planBeatSegments,
+  type Beat,
+  type BeatCue,
+} from './beats'
 
 export interface ClipCue {
   start: number
@@ -33,6 +41,21 @@ export interface ClipSegment {
   captions: ClipCaption[]
   /** 本段自己的发布文案（标题/描述/话题） */
   copy: ClipCopy
+  /** 本段识别到的剧情节拍（没有则 null） */
+  beat: { type: string; label: string; text: string; matched: string[]; weight: number } | null
+}
+
+/** 选段阶段的中间结构（通用路径与节拍路径共用） */
+interface PlanCandidate {
+  start: number
+  end: number
+  span: number
+  density: number
+  hooks: string[]
+  score: number
+  title: string
+  reason: string
+  beat?: Beat | null
 }
 
 export interface ClipCaption {
@@ -85,6 +108,12 @@ export interface ClipPlan {
     candidates: number
     selected: number
   }
+  /** 识别到的剧情节拍（M4） */
+  beats: Beat[]
+  /** 爆点曲线（M4）：界面画成 sparkline，让用户看见爆点在哪 */
+  beatCurve: { step: number; values: number[]; max: number } | null
+  /** 选段方式：剧情节拍优先，识别不到才回退到通用切段 */
+  strategy: 'beats' | 'generic'
 }
 
 /** 句末标点（中英文都要 —— 样片可能是英文） */
@@ -366,6 +395,17 @@ export function buildClipPlan(input: PlanInput): ClipPlan {
   if (!cues.length) warnings.push('没有可用字幕：本次不做字幕烧录与钩子打分，仅按整片输出')
 
   const wanted = Math.max(1, Math.min(input.maxClips ?? preset.maxClips, preset.maxClips))
+
+  // ── M4：先看能不能读出剧情节拍 ──────────────────────────────
+  // 读得出来就以节拍为边界切段（而不是按时间均分、也不是按说话人切）；
+  // 读不出来才回退到通用切段，并如实标注用了哪条路径。
+  const beatCues: BeatCue[] = cues.map((c, i) => ({ index: i, start: c.start, end: c.end, text: c.text }))
+  const beats = detectBeats(beatCues)
+  const beatCurve = beats.length ? buildBeatCurve(beats, duration) : null
+  const beatSegments = beats.length
+    ? planBeatSegments(beatCues, beats, { wanted, minSec: preset.minSec, durationSec: duration })
+    : null
+
   // 切成几条：源片够长就按「条数」在最佳断点切；不够长就整片一条
   const groups = splitAtBestBoundaries(cues, wanted, preset.minSec)
   const densities = groups.map(group => {
@@ -375,7 +415,7 @@ export function buildClipPlan(input: PlanInput): ClipPlan {
   })
   const medianDensity = median(densities.filter(d => d > 0))
 
-  const candidates = groups.map((group, i) => {
+  const candidates: PlanCandidate[] = groups.map((group, i) => {
     const start = group[0].start
     const end = group[group.length - 1].end
     const span = Math.max(end - start, 0.001)
@@ -395,7 +435,31 @@ export function buildClipPlan(input: PlanInput): ClipPlan {
     return { start, end, span, density, hooks, score, title, reason }
   })
 
-  let selected = candidates.filter(c => c.span >= preset.minSec * 0.6)
+  // ── 选段：节拍路径优先 ──────────────────────────────────────
+  let selected: PlanCandidate[]
+  if (beatSegments && beatSegments.length) {
+    selected = beatSegments.map((seg, i) => {
+      const ownCues = cues.filter(c => c.start >= seg.start && c.start < seg.end)
+      const text = ownCues.map(c => c.text).join('')
+      const span = Math.max(seg.duration, 0.001)
+      const cjk = (text.match(/[\u4e00-\u9fff]/g) ?? []).length
+      const words = (text.match(/[A-Za-z][A-Za-z'-]*/g) ?? []).length
+      return {
+        start: seg.start,
+        end: seg.end,
+        span,
+        density: (cjk + words * 1.4) / span,
+        hooks: seg.beat?.matched ?? [],
+        // 分数口径与通用路径保持一致（0.62–0.88，越高越值得单独剪出来）
+        score: Number((0.62 + 0.26 * Math.min(1, seg.peak / 1.2)).toFixed(3)),
+        title: seg.beat?.text ?? cleanTitle(ownCues[0]?.text ?? ''),
+        reason: describeBeat(seg),
+        beat: seg.beat,
+      }
+    })
+  } else {
+    selected = candidates.filter(c => c.span >= preset.minSec * 0.6)
+  }
   // 短于平台推荐时长（但仍可发布）的段落要如实告知，而不是悄悄丢掉
   const shortOnes = selected.filter(c => c.span < preset.minSec)
   if (shortOnes.length) {
@@ -417,6 +481,7 @@ export function buildClipPlan(input: PlanInput): ClipPlan {
       score: 0.62,
       title: cleanTitle(cues.map(c => c.text).join('')) || '整片',
       reason: '素材总长短于平台最短成片，按整片输出',
+      beat: null,
     }]
     warnings.push(`素材总长 ${duration.toFixed(1)}s 短于平台最短成片 ${preset.minSec}s，已按整片输出`)
   }
@@ -432,6 +497,15 @@ export function buildClipPlan(input: PlanInput): ClipPlan {
     reason: c.reason,
     hooks: c.hooks,
     density: Number(c.density.toFixed(3)),
+    beat: c.beat
+      ? {
+          type: c.beat.type,
+          label: c.beat.label,
+          text: c.beat.text,
+          matched: c.beat.matched,
+          weight: c.beat.weight,
+        }
+      : null,
     // 下面按段填充字幕与文案
     captions: [],
     copy: { title: '', description: '', tags: [] },
@@ -508,6 +582,9 @@ export function buildClipPlan(input: PlanInput): ClipPlan {
       candidates: candidates.length,
       selected: segments.length,
     },
+    beats,
+    beatCurve: beatCurve ? { step: beatCurve.step, values: beatCurve.values, max: beatCurve.max } : null,
+    strategy: beatSegments && beatSegments.length ? 'beats' : 'generic',
   }
 }
 
