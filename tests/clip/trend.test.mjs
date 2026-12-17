@@ -5,18 +5,27 @@ import { DatabaseSync } from 'node:sqlite'
 import { parseTrendAnalysis } from '../../src/trend/schema.ts'
 import { TREND_PLANS, trendEntitlement, trendPlanIdFromSku } from '../../src/trend/plans.ts'
 import {
+  addAccount,
   consumeAnalysisQuota,
   createProduct,
   currentMonth,
+  deleteAccount,
   deleteProduct,
+  getAccount,
   getAnalysis,
   getMonthlyUsage,
   getProduct,
+  listAccounts,
   listAnalyses,
+  listFeed,
   listProducts,
+  replaceAccounts,
   saveAnalysis,
   trendStoreAvailable,
+  updateAccount,
+  updateAccountSync,
   updateProduct,
+  upsertFeedItems,
 } from '../../src/trend/store.ts'
 
 /** 内存 SQLite 版 D1：与 tests/media/runtime-hardening.mjs 同一套接法，跑真实 SQL */
@@ -263,7 +272,9 @@ test('store：幂等建表（自动建表与 0003 迁移文件可重复执行）
   assert.equal(list.length, 1)
   const tables = sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'starter_trend_%' ORDER BY name").all()
   assert.deepEqual(tables.map(row => row.name), [
+    'starter_trend_accounts',
     'starter_trend_analyses',
+    'starter_trend_feed',
     'starter_trend_products',
     'starter_trend_usage',
   ])
@@ -371,4 +382,211 @@ test('store：本月用量查询、原子额度递增与并发上限', async t =
   assert.equal(burst.filter(item => item.allowed).length, 3)
   assert.equal(burst.filter(item => !item.allowed).length, 7)
   assert.equal(await getMonthlyUsage(env, 'owner-3', '2026-12'), 3)
+})
+
+/* -------------------------------------------------------------------------- */
+/* 4. S2 store：每日爆款流与种子账号                                          */
+/* -------------------------------------------------------------------------- */
+
+const hotAiItem = {
+  id: 'hotlist-douyin-2812001',
+  sourceType: 'hotlist',
+  platform: 'douyin',
+  title: 'AI 数字人短剧爆火',
+  url: 'https://www.douyin.com/hot/2812001',
+  pic: 'https://p26-sign.douyinpic.com/ai.jpeg',
+  hotValue: 12000000,
+  category: 'AI剧情',
+  isAiDrama: true,
+  isCommerce: false,
+  isShortDrama: true,
+  reason: 'AI生成短剧',
+  collectedAt: 3000,
+}
+
+const hotCommerceItem = {
+  id: 'hotlist-douyin-2812002',
+  sourceType: 'hotlist',
+  platform: 'douyin',
+  title: '年货节好物开箱测评',
+  url: 'https://www.douyin.com/hot/2812002',
+  hotValue: 9800000,
+  category: '带货',
+  isAiDrama: false,
+  isCommerce: true,
+  isShortDrama: false,
+  reason: '商品开箱测评',
+  collectedAt: 2000,
+}
+
+const seedDramaItem = {
+  id: 'seed-douyin-7300001',
+  accountId: 'acc-1',
+  sourceType: 'seed',
+  platform: 'douyin',
+  title: '重生后我成了霸总的心尖宠 第3集',
+  url: 'https://www.douyin.com/video/7300001',
+  hotValue: 45600,
+  author: '短剧工场',
+  publishedAt: '2026-12-17T06:00:00.000Z',
+  category: '短剧',
+  isAiDrama: false,
+  isCommerce: false,
+  isShortDrama: true,
+  reason: '连续短剧剧情',
+  collectedAt: 2500,
+}
+
+test('store(S2)：无 D1 绑定时读返回空、写抛 d1_not_configured', async () => {
+  assert.deepEqual(await listFeed({}, 'owner-1'), [])
+  assert.deepEqual(await listAccounts({}, 'owner-1'), [])
+  await assert.rejects(() => upsertFeedItems({}, 'owner-1', [hotAiItem]), /d1_not_configured/)
+  await assert.rejects(
+    () => addAccount({}, 'owner-1', { homepageUrl: 'https://www.douyin.com/user/MS4wLjABAAAA' }),
+    /d1_not_configured/,
+  )
+})
+
+test('store(S2)：自动建表与 0004 迁移文件幂等，重复执行不清数据', async t => {
+  const { sqlite, env } = memoryEnv(t)
+  assert.deepEqual(await listFeed(env, 'owner-1'), [])
+  const migration = readFileSync(new URL('../../migrations/0004_trend_feed.sql', import.meta.url), 'utf8')
+  sqlite.exec(migration)
+  await upsertFeedItems(env, 'owner-1', [hotAiItem])
+  const account = await addAccount(env, 'owner-1', { homepageUrl: 'https://www.douyin.com/user/MS4wLjABAAAA' })
+  // 再次执行迁移与 ensureSchema，数据仍在
+  sqlite.exec(migration)
+  assert.equal((await listFeed(env, 'owner-1')).length, 1)
+  assert.equal((await listAccounts(env, 'owner-1')).length, 1)
+  assert.equal((await getAccount(env, 'owner-1', account.id)).homepageUrl, account.homepageUrl)
+})
+
+test('store(S2)：upsertFeedItems 按 url 去重更新并保留原 id', async t => {
+  const { env } = memoryEnv(t)
+  const first = await upsertFeedItems(env, 'owner-1', [
+    hotAiItem,
+    hotAiItem, // 同批次重复 url 只入一次
+    hotCommerceItem,
+    { ...hotAiItem, url: 'not-a-url' }, // 非法 url 跳过
+  ])
+  assert.deepEqual(first, { added: 2, updated: 0, total: 2 })
+
+  const second = await upsertFeedItems(env, 'owner-1', [
+    { ...hotAiItem, hotValue: 15500000, reason: 'AI短剧热度攀升', collectedAt: 5000 },
+  ])
+  assert.deepEqual(second, { added: 0, updated: 1, total: 1 })
+
+  const list = await listFeed(env, 'owner-1')
+  assert.equal(list.length, 2)
+  assert.equal(list[0].id, hotAiItem.id)
+  assert.equal(list[0].hotValue, 15500000)
+  assert.equal(list[0].reason, 'AI短剧热度攀升')
+  assert.equal(list[0].isAiDrama, true)
+  assert.equal(list[0].isCommerce, false)
+  assert.equal(list[0].pic, 'https://p26-sign.douyinpic.com/ai.jpeg')
+})
+
+test('store(S2)：listFeed 按 all / ai_drama / commerce / short_drama 过滤并支持 limit', async t => {
+  const { env } = memoryEnv(t)
+  await upsertFeedItems(env, 'owner-1', [hotAiItem, hotCommerceItem, seedDramaItem])
+
+  assert.equal((await listFeed(env, 'owner-1', { filter: 'all' })).length, 3)
+  assert.deepEqual(
+    (await listFeed(env, 'owner-1', { filter: 'ai_drama' })).map(item => item.id),
+    ['hotlist-douyin-2812001'],
+  )
+  assert.deepEqual(
+    (await listFeed(env, 'owner-1', { filter: 'commerce' })).map(item => item.id),
+    ['hotlist-douyin-2812002'],
+  )
+  assert.deepEqual(
+    (await listFeed(env, 'owner-1', { filter: 'short_drama' })).map(item => item.id),
+    ['hotlist-douyin-2812001', 'seed-douyin-7300001'],
+  )
+  assert.equal((await listFeed(env, 'owner-1', { filter: 'all', limit: 1 })).length, 1)
+})
+
+test('store(S2)：公共热榜全站共享读，种子账号条目按 profile_id 严格隔离', async t => {
+  const { env } = memoryEnv(t)
+  await upsertFeedItems(env, 'owner-1', [hotAiItem, seedDramaItem])
+  const owner2Seed = {
+    ...seedDramaItem,
+    id: 'seed-douyin-7300002',
+    url: 'https://www.douyin.com/video/7300002',
+    title: ' owner-2 的专属带货短剧 ',
+    isCommerce: true,
+  }
+  await upsertFeedItems(env, 'owner-2', [owner2Seed])
+
+  const owner1Feed = await listFeed(env, 'owner-1')
+  assert.deepEqual(
+    owner1Feed.map(item => item.id).sort(),
+    ['hotlist-douyin-2812001', 'seed-douyin-7300001'],
+  )
+  const owner2Feed = await listFeed(env, 'owner-2')
+  assert.deepEqual(
+    owner2Feed.map(item => item.id).sort(),
+    ['hotlist-douyin-2812001', 'seed-douyin-7300002'],
+  )
+  assert.equal(owner2Feed.some(item => item.id === 'seed-douyin-7300001'), false)
+  assert.equal(owner1Feed.some(item => item.id === 'seed-douyin-7300002'), false)
+})
+
+test('store(S2)：种子账号 CRUD、同身份去重、跨身份隔离与同步状态回写', async t => {
+  const { env } = memoryEnv(t)
+  const url = 'https://www.douyin.com/user/MS4wLjABAAAA_seed'
+  const created = await addAccount(env, 'owner-1', { homepageUrl: ` ${url} `, nickname: '短剧工场', category: '短剧' })
+  assert.equal(created.homepageUrl, url)
+  assert.equal(created.enabled, true)
+  assert.equal(created.lastSyncedAt, null)
+  assert.equal(created.lastError, null)
+
+  // 同身份重复添加报错；不同身份可添加同一抖音号
+  await assert.rejects(() => addAccount(env, 'owner-1', { homepageUrl: url }), /account_exists/)
+  const other = await addAccount(env, 'owner-2', { homepageUrl: url })
+  assert.equal(other.profileId, 'owner-2')
+  assert.equal((await listAccounts(env, 'owner-1')).length, 1)
+  assert.equal((await listAccounts(env, 'owner-2')).length, 1)
+  assert.equal(await getAccount(env, 'owner-2', created.id), null)
+
+  // 停用与同步失败 / 成功回写
+  const disabled = await updateAccount(env, 'owner-1', created.id, { enabled: false })
+  assert.equal(disabled.enabled, false)
+  assert.equal(await updateAccount(env, 'owner-2', created.id, { enabled: false }), null)
+
+  await updateAccountSync(env, 'owner-1', created.id, {
+    ok: false,
+    lastError: 'catbus_not_installed_or_not_logged_in: 请安装 catbus-cli 并扫码登录',
+  })
+  let synced = await getAccount(env, 'owner-1', created.id)
+  assert.match(synced.lastError, /^catbus_not_installed_or_not_logged_in:/)
+  assert.equal(synced.lastSyncedAt, null)
+
+  await updateAccountSync(env, 'owner-1', created.id, { ok: true, lastSyncedAt: 1700000000000 })
+  synced = await getAccount(env, 'owner-1', created.id)
+  assert.equal(synced.lastSyncedAt, 1700000000000)
+  assert.equal(synced.lastError, null)
+
+  // 再失败后保留上次成功同步时间
+  await updateAccountSync(env, 'owner-1', created.id, { ok: false, lastError: 'catbus_auth_required' })
+  synced = await getAccount(env, 'owner-1', created.id)
+  assert.equal(synced.lastError, 'catbus_auth_required')
+  assert.equal(synced.lastSyncedAt, 1700000000000)
+
+  // replaceAccounts 先校验后替换；脏输入不会清空已有账号
+  await assert.rejects(() => replaceAccounts(env, 'owner-1', [{ homepageUrl: 'not-a-url' }]), /account_homepage_invalid/)
+  assert.equal((await listAccounts(env, 'owner-1')).length, 1)
+  const replaced = await replaceAccounts(env, 'owner-1', [
+    { homepageUrl: 'https://www.douyin.com/user/MS4wLjABAAAA_a', nickname: 'A' },
+    { homepageUrl: 'https://www.douyin.com/user/MS4wLjABAAAA_a', nickname: 'A2' },
+    { homepageUrl: 'https://v.douyin.com/abc123/', enabled: false },
+  ])
+  assert.equal(replaced.length, 2)
+  assert.equal((await listAccounts(env, 'owner-2')).length, 1)
+
+  // replaceAccounts 后旧 id 已不存在；跨身份删不掉新账号，本人可删
+  assert.equal(await deleteAccount(env, 'owner-1', created.id), false)
+  assert.equal(await deleteAccount(env, 'owner-2', replaced[0].id), false)
+  assert.equal(await deleteAccount(env, 'owner-1', replaced[0].id), true)
+  assert.equal(await getAccount(env, 'owner-1', replaced[0].id), null)
 })

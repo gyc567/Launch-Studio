@@ -130,6 +130,12 @@ async function mockTrendApi(page: Page, options: {
     const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
 
     if (path === '/api/trend/entitlement') return json(entitlementPayload(planId))
+    if (path === '/api/trend/feed' && request.method() === 'GET') {
+      return json({ items: [], stored: true })
+    }
+    if (path === '/api/trend/accounts' && request.method() === 'GET') {
+      return json({ accounts: [] })
+    }
     if (path === '/api/trend/analyses' && request.method() === 'GET') {
       return json({
         stored: true,
@@ -179,6 +185,7 @@ async function openTrend(page: Page) {
   await expect(page.getByLabel(english.brief)).toBeVisible()
   await page.getByRole('button', { name: english.trend, exact: true }).click()
   await expect(page.locator('.trend-panel')).toBeVisible()
+  await page.getByRole('button', { name: english.trendTabAnalyze, exact: true }).click()
 }
 
 test.describe('爆款拆解 TrendLab（S1 前端）', () => {

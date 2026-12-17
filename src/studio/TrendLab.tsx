@@ -3,6 +3,7 @@ import { translations, type Locale, type Messages } from '../i18n'
 import type { TrendEntitlement, TrendPlan } from '../trend/plans'
 import type { TrendAnalysis, TrendPlotBeat } from '../trend/schema'
 import type { TrendAnalysisSummary, TrendProduct, TrendQuotaResult } from '../trend/store'
+import { TrendFeedPanel } from './TrendFeed'
 import { Icon } from './ui'
 import { words } from './words'
 
@@ -77,6 +78,7 @@ const HIGH_RISK_PATTERN =
   /绝对化|极限词|最好|最快|最强|最低|第一|百分百|100%|根治|治愈|包治|无效退款|国家级|顶级|全网最低|guarantee|cure|#1|\bbest\b/i
 
 type BusyKind = 'analyze' | 'product' | 'delete' | 'remix' | null
+type TrendTab = 'feed' | 'analyze'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
@@ -276,14 +278,15 @@ function formatRemixText(remix: RemixScript, text: Messages): string {
 }
 
 /**
- * 爆款拆解 TrendLab（S1）。
+ * 爆款拆解 TrendLab（S1 投喂拆解 + S2 每日爆款流）。
  *
- * 只做界面与交互：拆解、商品卡存储、二创全部走 /api/trend/*。
- * 本地渲染机或 D1 未就绪时，后端返回的明确提示原样展示，绝不假装成功。
+ * 只做界面与交互：每日爆款、拆解、商品卡存储、二创全部走 /api/trend/*。
+ * 本地渲染机、数据源或 D1 未就绪时，后端返回的明确提示原样展示，绝不假装成功。
  */
 export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }) {
   const text = translations[locale]
   const ui = words[locale]
+  const [tab, setTab] = useState<TrendTab>('feed')
   const [gate, setGate] = useState<EntitlementResponse | null>(null)
   const [history, setHistory] = useState<TrendAnalysisSummary[]>([])
   const [historyStored, setHistoryStored] = useState(true)
@@ -303,6 +306,24 @@ export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }
   const [copied, setCopied] = useState(false)
   const sessionAnalyses = useRef(new Map<string, AnalysisDetail>())
   const detailRequest = useRef(0)
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  function switchTab(next: TrendTab) {
+    setTab(next)
+    setError(null)
+    setNotice(null)
+    setCopied(false)
+  }
+
+  /** 从「每日爆款」一键拆解：把具体视频链接填入投喂框并切到「投喂拆解」 */
+  function analyzeFromFeed(url: string) {
+    setInput(url)
+    setError(null)
+    setNotice('feedFilled')
+    setCopied(false)
+    setTab('analyze')
+    requestAnimationFrame(() => inputRef.current?.focus())
+  }
 
   const applyEntitlementError = useCallback((payload: Record<string, unknown> | null) => {
     if (!payload) return
@@ -647,13 +668,28 @@ export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }
       : error === 'failed'
         ? text.trendFailed
         : error
-  const noticeMessage = notice === 'productSaved' ? text.trendProductSaved : notice
+  const noticeMessage = notice === 'productSaved'
+    ? text.trendProductSaved
+    : notice === 'feedFilled'
+      ? text.trendFeedFilledHint
+      : notice
   const analysis = current?.status === 'completed' ? current.analysis : null
   const allowed = gate?.entitlement.allowed ?? false
   const plans = gate?.plans ?? gate?.entitlement.plans ?? []
   const busyAny = busy !== null || locked
 
   return <div className="trend-panel">
+    <div className="trend-subtabs" role="group" aria-label={text.trend}>
+      <button type="button" className="trend-subtab" aria-pressed={tab === 'feed'}
+        aria-controls="trend-panel-feed" onClick={() => switchTab('feed')}>
+        <Icon name="chart" />{text.trendTabFeed}
+      </button>
+      <button type="button" className="trend-subtab" aria-pressed={tab === 'analyze'}
+        aria-controls="trend-panel-analyze" onClick={() => switchTab('analyze')}>
+        <Icon name="video" />{text.trendTabAnalyze}
+      </button>
+    </div>
+
     <section className="trend-status" aria-label={text.trendPlan}>
       <div className="trend-status-main">
         <span className="trend-card-label">{text.trendPlan}</span>
@@ -674,6 +710,11 @@ export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }
       {gate?.message && <p className="trend-hint">{gate.message}</p>}
     </section>
 
+    {tab === 'feed' && <div id="trend-panel-feed">
+      <TrendFeedPanel locale={locale} locked={locked} onAnalyze={analyzeFromFeed} />
+    </div>}
+
+    {tab === 'analyze' && <div id="trend-panel-analyze" className="trend-analyze-panel">
     {gate && !allowed ? <section className="clip-subscribe">
       <h2>{text.clipSubscribe}</h2>
       <p className="clip-note">{gate.entitlement.message}</p>
@@ -686,15 +727,20 @@ export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }
       </div>
       <p className="clip-note">{text.clipSubscribeNote}</p>
     </section> : <>
-      <section className="trend-section" aria-labelledby="trend-feed-title">
+      <section className="trend-section" aria-labelledby="trend-analyze-title">
         <div className="panel-heading">
-          <h2 id="trend-feed-title">{text.trend}</h2>
-          {loadingHistoryId && <span role="status"><small>{ui.loading}</small></span>}
+          <h2 id="trend-analyze-title">{text.trendTabAnalyze}</h2>
+          <div className="trend-actions">
+            {loadingHistoryId && <span role="status"><small>{ui.loading}</small></span>}
+            <button type="button" className="text-button" onClick={() => switchTab('feed')}>
+              <Icon name="chart" />{text.trendFeedBackToFeed}
+            </button>
+          </div>
         </div>
         <form className="trend-form" onSubmit={analyze}>
           <label className="clip-label" htmlFor="trend-url">{text.trendLinkLabel}</label>
           <div className="trend-feed-row">
-            <input id="trend-url" type="text" className="trend-input" value={input}
+            <input id="trend-url" ref={inputRef} type="text" className="trend-input" value={input}
               disabled={busyAny || Boolean(gate && !allowed)}
               placeholder={text.trendLinkPlaceholder}
               onChange={event => setInput(event.target.value)} />
@@ -1019,5 +1065,6 @@ export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }
         </ul>
       </div>}
     </section>}
+    </div>}
   </div>
 }

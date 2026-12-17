@@ -201,7 +201,7 @@ export function repairTruncatedJson(str) {
 /* config & process helpers                                                    */
 /* -------------------------------------------------------------------------- */
 
-function resolveConfig(options = {}) {
+export function resolveConfig(options = {}) {
   return {
     ollamaUrl: (options.ollamaUrl || process.env.OLLAMA_BASE_URL || DEFAULT_OLLAMA_URL).replace(/\/+$/, ''),
     visionModel: options.visionModel || process.env.TREND_VISION_MODEL || DEFAULT_VISION_MODEL,
@@ -231,7 +231,7 @@ function tailText(text, maxChars = 1200) {
   return value.length > maxChars ? value.slice(-maxChars) : value;
 }
 
-function runProcess(cmd, args, { cwd, timeoutMs = 0 } = {}) {
+export function runProcess(cmd, args, { cwd, timeoutMs = 0 } = {}) {
   return new Promise((resolve) => {
     let child;
     try {
@@ -287,7 +287,7 @@ function runProcess(cmd, args, { cwd, timeoutMs = 0 } = {}) {
   });
 }
 
-function findOnPath(binary) {
+export function findOnPath(binary) {
   for (const dir of (process.env.PATH || '').split(path.delimiter)) {
     if (!dir) continue;
     const full = path.join(dir, binary);
@@ -386,7 +386,7 @@ async function runMediaExtraction({ input, workDir, config }) {
 /* Ollama calls                                                                */
 /* -------------------------------------------------------------------------- */
 
-async function callOllama({ config, model, prompt, images }) {
+export async function callOllama({ config, model, prompt, images }) {
   const payload = {
     model,
     prompt,

@@ -264,8 +264,11 @@ async function testAnalyzeAndRemixMock() {
       return `以下是二创剧本：\n${JSON.stringify(sampleRemixJson())}`;
     }
     if (body.model === TEXT_MODEL) {
-      const textCalls = calls.filter((c) => c.model === TEXT_MODEL && !c.images?.length);
-      if (textCalls.length === 1) return '这不是合法 JSON，第一次故意失败';
+      // analyzeHook3s 会先用文本模型跑一次；这里只对主拆解 prompt 模拟首次失败并重试
+      if (body.prompt.includes('爆款拆解专家。请结合')) {
+        const mainCalls = calls.filter((c) => c.model === TEXT_MODEL && c.prompt.includes('爆款拆解专家。请结合'));
+        if (mainCalls.length === 1) return '这不是合法 JSON，第一次故意失败';
+      }
       return `\`\`\`json\n${JSON.stringify(sampleAnalysisJson())}\n\`\`\``;
     }
     return JSON.stringify(sampleAnalysisJson());
@@ -286,7 +289,7 @@ async function testAnalyzeAndRemixMock() {
       );
 
       const visionCalls = calls.filter((c) => c.images?.length);
-      const textCalls = calls.filter((c) => c.model === TEXT_MODEL && !c.images?.length);
+      const mainCalls = calls.filter((c) => c.model === TEXT_MODEL && c.prompt.includes('爆款拆解专家。请结合'));
       assert.equal(visionCalls.length, 2, 'expected 2 vision batches');
       assert.equal(visionCalls[0].images.length, 4);
       assert.equal(visionCalls[1].images.length, 4);
@@ -294,9 +297,9 @@ async function testAnalyzeAndRemixMock() {
       assert.equal(visionCalls[0].stream, false);
       assert.match(visionCalls[0].prompt, /0\.00s、3\.00s、9\.00s、12\.00s/);
       assert.match(visionCalls[1].prompt, /15\.00s、18\.00s、24\.00s、27\.00s/);
-      assert.equal(textCalls.length, 2, 'expected one retry on invalid JSON');
-      assert.match(textCalls[0].prompt, /\[0\.00-3\.00s\] 别再用钢丝球刷锅了！/);
-      assert.match(textCalls[1].prompt, /上次输出不是合法 JSON/);
+      assert.equal(mainCalls.length, 2, 'expected one retry on invalid JSON');
+      assert.match(mainCalls[0].prompt, /\[0\.00-3\.00s\] 别再用钢丝球刷锅了！/);
+      assert.match(mainCalls[1].prompt, /上次输出不是合法 JSON/);
 
       assert.equal(analysis.video_meta.title, '厨房油污别再用钢丝球');
       assert.equal(analysis.video_meta.platform, 'douyin');

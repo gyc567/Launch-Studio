@@ -8,6 +8,7 @@
  *   GET  /outputs/<rel path>  -> the rendered artefact (binary)
  *   POST /analyze             -> { url } -> { ok, analysis } (viral video teardown)
  *   POST /remix               -> { analysis, product } -> { ok, remix } (remix script)
+ *   POST /collect-feed        -> { accounts?, dailyHotBase?, limit? } -> { ok, sources, items }
  *
  * Node built-ins only, no npm dependencies.  The machine has no libass and no
  * drawtext, so every piece of text is rasterised by scripts/render_worker.py
@@ -23,6 +24,8 @@
  *   ALLOW_REMOTE_SOURCE=true    allow non-local source urls
  *   OLLAMA_BASE_URL             Ollama endpoint for /analyze & /remix (default http://127.0.0.1:11434)
  *   TREND_WORK_ROOT             temp dir root for media extraction (default os tmpdir)
+ *   TREND_DAILYHOT_BASE         DailyHotApi base url for /collect-feed (default https://dailyhot-api.vercel.app)
+ *   TREND_CATBUS_BIN            catbus CLI binary for seed accounts (default catbus)
  */
 
 import http from 'node:http';
@@ -35,6 +38,7 @@ import dns from 'node:dns/promises';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { analyzeVideo, remixScript } from './trend-pipeline.mjs';
+import { collectTrendFeed, DEFAULT_DAILYHOT_BASE, resolveDailyHotBase } from './trend-feed.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(HERE, '..');
@@ -52,9 +56,11 @@ const PYTHON = process.env.RENDER_PYTHON || 'python3';
 const ALLOW_REMOTE_SOURCE = process.env.ALLOW_REMOTE_SOURCE === 'true';
 const OLLAMA_URL = process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434';
 const TREND_WORK_ROOT = process.env.TREND_WORK_ROOT || undefined;
+const TREND_DAILYHOT_BASE = process.env.TREND_DAILYHOT_BASE || DEFAULT_DAILYHOT_BASE;
 const TREND_HEALTH = {
   ollama: OLLAMA_URL,
   mediaScript: 'scripts/trend_media.py',
+  dailyHotBase: TREND_DAILYHOT_BASE,
 };
 
 const JOB_ID_RE = /^[A-Za-z0-9_-]+$/;
@@ -1677,6 +1683,54 @@ async function handleRemix(req, res) {
   }
 }
 
+async function handleCollectFeed(req, res) {
+  const text = await readBody(req);
+  let raw = {};
+  if (text.trim()) {
+    try {
+      raw = JSON.parse(text);
+    } catch (error) {
+      sendJson(res, 400, { ok: false, error: `invalid_json: ${error.message}` });
+      return;
+    }
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    sendJson(res, 400, { ok: false, error: 'invalid_body: 请求体必须是 JSON 对象' });
+    return;
+  }
+  if (raw.accounts !== undefined && !Array.isArray(raw.accounts)) {
+    sendJson(res, 400, { ok: false, error: 'invalid_accounts: accounts 必须是数组' });
+    return;
+  }
+  if (
+    raw.limit !== undefined &&
+    (!Number.isFinite(Number(raw.limit)) || Number(raw.limit) <= 0 || Number(raw.limit) > 200)
+  ) {
+    sendJson(res, 400, { ok: false, error: 'invalid_limit: limit 必须是 1-200 的正整数' });
+    return;
+  }
+  let dailyHotBase;
+  try {
+    dailyHotBase = resolveDailyHotBase(raw.dailyHotBase || TREND_DAILYHOT_BASE);
+  } catch (error) {
+    sendJson(res, 400, { ok: false, error: error?.message || 'invalid_daily_hot_base' });
+    return;
+  }
+  try {
+    const result = await collectTrendFeed(
+      {
+        accounts: raw.accounts || [],
+        dailyHotBase,
+        limit: raw.limit !== undefined ? Number(raw.limit) : undefined,
+      },
+      { logger: (message) => process.stderr.write(`[trend-feed] ${message}\n`) },
+    );
+    sendJson(res, 200, result);
+  } catch (error) {
+    sendJson(res, 500, { ok: false, error: error?.message || 'collect_feed_failed' });
+  }
+}
+
 function handleJob(res, jobId) {
   const result = jobs.get(jobId);
   if (!result) {
@@ -1750,6 +1804,10 @@ const server = http.createServer(async (req, res) => {
       await handleRemix(req, res);
       return;
     }
+    if (req.method === 'POST' && pathname === '/collect-feed') {
+      await handleCollectFeed(req, res);
+      return;
+    }
     if (req.method === 'GET' && pathname.startsWith('/jobs/')) {
       handleJob(res, decodeURIComponent(pathname.slice('/jobs/'.length)));
       return;
@@ -1770,6 +1828,7 @@ const server = http.createServer(async (req, res) => {
           'GET /outputs/:path',
           'POST /analyze',
           'POST /remix',
+          'POST /collect-feed',
         ],
         outputRoot: OUTPUT_ROOT,
       });

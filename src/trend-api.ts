@@ -1,12 +1,13 @@
 /**
- * 爆款拆解 TrendLab · 服务端接线层（S1）。
+ * 爆款拆解 TrendLab · 服务端接线层（S1 + S2）。
  *
  * 与 clip-api.ts 同一套职责边界，**一行算法都不写**：
  *   1. 鉴权（演示会话 + 复用 clip_profile 签名 cookie 身份）与订阅 / 月度额度门禁
- *   2. 拆解历史、商品卡（FABE）、月度用量持久化到 D1（RATE_LIMIT_DB）
- *   3. 把视频链接 / 拆解 + 商品卡转发给本地渲染机（POST /analyze、POST /remix），结果如实返回
+ *   2. 拆解历史、商品卡（FABE）、月度用量、每日爆款流与种子账号持久化到 D1（RATE_LIMIT_DB）
+ *   3. 把视频链接 / 拆解 + 商品卡 / 采集请求转发给本地渲染机
+ *      （POST /analyze、POST /remix、POST /collect-feed），结果如实返回
  *
- * 下载、ASR、OCR、LLM 拆解与二创都在本地渲染机上；Worker 只负责接线、存储与门禁。
+ * 下载、ASR、OCR、LLM 拆解、二创与热榜/种子账号采集都在本地渲染机上；Worker 只负责接线、存储与门禁。
  */
 
 import {
@@ -21,25 +22,38 @@ import { json, readJson } from './request'
 import { trendEntitlement, trendPlanIdFromSku, type TrendEntitlement } from './trend/plans'
 import { parseTrendAnalysis, type TrendAnalysis } from './trend/schema'
 import {
+  addAccount,
   consumeAnalysisQuota,
   createProduct,
   currentMonth,
+  deleteAccount,
   deleteProduct,
   getAnalysis,
   getMonthlyUsage,
   getProduct,
+  listAccounts,
   listAnalyses,
+  listFeed,
   listProducts,
   saveAnalysis,
   trendStoreAvailable,
+  updateAccount,
+  updateAccountSync,
   updateProduct,
+  upsertFeedItems,
+  type TrendFeedFilter,
+  type TrendFeedItemInput,
   type TrendProductInput,
+  type TrendSeedAccountInput,
   type TrendStoreEnv,
 } from './trend/store'
 
 type SignedIn = (request: Request) => Promise<boolean>
 
-export interface TrendEnv extends ClipEnv, TrendStoreEnv {}
+export interface TrendEnv extends ClipEnv, TrendStoreEnv {
+  /** DailyHotApi 地址（默认 https://dailyhot-api.vercel.app，可指向自部署实例） */
+  TREND_DAILYHOT_BASE?: string
+}
 
 /** 渲染机不可达时给用户的明确提示 —— 绝不允许假装成功 */
 export const TREND_AGENT_DOWN_MESSAGE =
@@ -47,6 +61,8 @@ export const TREND_AGENT_DOWN_MESSAGE =
 
 const ANALYZE_TIMEOUT_MS = 10 * 60 * 1000
 const REMIX_TIMEOUT_MS = 3 * 60 * 1000
+const FEED_REFRESH_TIMEOUT_MS = 5 * 60 * 1000
+const FEED_FILTERS = new Set<TrendFeedFilter>(['all', 'ai_drama', 'commerce', 'short_drama'])
 
 const commerceAccounts = Object.values(
   import.meta.glob('./commerce/accounts.ts', { eager: true }),
@@ -567,6 +583,337 @@ async function trendRemixHandler(
   }
 }
 
+/* -------------------------------------------------------------------------- */
+/* 每日爆款流与种子账号（S2）                                                 */
+/* -------------------------------------------------------------------------- */
+
+function isDouyinUrl(raw: string): boolean {
+  if (!raw || raw.length > 2048) return false
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    const host = parsed.hostname.toLowerCase()
+    return (
+      host === 'douyin.com' ||
+      host.endsWith('.douyin.com') ||
+      host === 'iesdouyin.com' ||
+      host.endsWith('.iesdouyin.com')
+    )
+  } catch {
+    return false
+  }
+}
+
+function readOptionalHttpUrl(value: unknown): string | null | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  if (trimmed.length > 2048) return null
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? trimmed : null
+  } catch {
+    return null
+  }
+}
+
+function readFeedLimit(value: unknown): number | null | undefined {
+  if (value === undefined || value === null || value === '') return undefined
+  const num = Number(value)
+  if (!Number.isInteger(num) || num < 1 || num > 200) return null
+  return num
+}
+
+function isFeedItemInput(value: unknown): value is TrendFeedItemInput {
+  if (!isRecord(value)) return false
+  return (
+    (value.sourceType === 'hotlist' || value.sourceType === 'seed') &&
+    typeof value.title === 'string' &&
+    value.title.trim().length > 0 &&
+    typeof value.url === 'string' &&
+    value.url.trim().length > 0
+  )
+}
+
+async function trendFeedHandler(
+  request: Request,
+  env: TrendEnv,
+  url: URL,
+): Promise<Response> {
+  const access = await trendAccess(request, env)
+  const profile = await profileKey(request, env, url)
+  const headers = profile.setCookie ? { 'Set-Cookie': profile.setCookie } : undefined
+  if (!access.allowed) {
+    return json({ error: 'subscription_required', message: access.message, entitlement: access }, 402, headers)
+  }
+  const filter = url.searchParams.get('filter')?.trim() || 'all'
+  if (!FEED_FILTERS.has(filter as TrendFeedFilter)) {
+    return json(
+      { error: 'invalid_filter', message: 'filter 必须是 all | ai_drama | commerce | short_drama。' },
+      400,
+      headers,
+    )
+  }
+  const limit = readFeedLimit(url.searchParams.get('limit'))
+  if (limit === null) {
+    return json({ error: 'invalid_request', message: 'limit 必须是 1-200 的整数。' }, 400, headers)
+  }
+  if (!trendStoreAvailable(env)) {
+    return json(
+      {
+        items: [],
+        stored: false,
+        filter,
+        reason: 'd1_not_configured',
+        message: '当前部署未配置数据库，每日爆款流不会保存。',
+      },
+      200,
+      headers,
+    )
+  }
+  const items = await listFeed(env, profile.key, { filter: filter as TrendFeedFilter, limit })
+  return json({ items, stored: true, filter }, 200, headers)
+}
+
+async function trendFeedRefreshHandler(
+  request: Request,
+  env: TrendEnv,
+  url: URL,
+): Promise<Response> {
+  if (!sameOrigin(request, url)) return json({ error: 'forbidden' }, 403)
+  const body = await readJson(request)
+  const access = await trendAccess(request, env)
+  const profile = await profileKey(request, env, url)
+  const headers = profile.setCookie ? { 'Set-Cookie': profile.setCookie } : undefined
+  if (!access.allowed) {
+    return json({ error: 'subscription_required', message: access.message, entitlement: access }, 402, headers)
+  }
+  if (!trendStoreAvailable(env)) {
+    return json(
+      { error: 'd1_not_configured', message: '当前部署未配置数据库，无法保存每日爆款流。' },
+      501,
+      headers,
+    )
+  }
+  const dailyHotBase = readOptionalHttpUrl(body?.dailyHotBase ?? env.TREND_DAILYHOT_BASE)
+  if (dailyHotBase === null) {
+    return json(
+      { error: 'invalid_daily_hot_base', message: 'dailyHotBase 必须是有效的 http/https 链接。' },
+      400,
+      headers,
+    )
+  }
+  const limit = readFeedLimit(body?.limit)
+  if (limit === null) {
+    return json({ error: 'invalid_request', message: 'limit 必须是 1-200 的整数。' }, 400, headers)
+  }
+
+  const accounts = await listAccounts(env, profile.key)
+  const agent = resolveRenderAgentUrl(env, body?.agentUrl)
+  let payload: Record<string, unknown>
+  try {
+    const response = await agentFetch(
+      `${agent}/collect-feed`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          accounts,
+          ...(dailyHotBase ? { dailyHotBase } : {}),
+          ...(limit ? { limit } : {}),
+        }),
+      },
+      FEED_REFRESH_TIMEOUT_MS,
+    )
+    payload = await readAgentPayload(response)
+    if (!response.ok || agentFailed(payload)) {
+      const detail = readAgentError(payload)
+      const message = response.status === 404
+        ? '本地渲染机尚未支持 /collect-feed，请更新渲染机后重新运行 pnpm run clip:agent。'
+        : `爆款流采集失败：${detail || `HTTP ${response.status}`}`
+      return json({ error: 'collect_feed_failed', message }, 502, headers)
+    }
+  } catch (error) {
+    if (error instanceof AgentUnreachable) {
+      return json({ error: 'render_agent_unreachable', message: TREND_AGENT_DOWN_MESSAGE }, 503, headers)
+    }
+    return json(
+      { error: 'collect_feed_failed', message: error instanceof Error ? error.message : '爆款流采集失败。' },
+      502,
+      headers,
+    )
+  }
+
+  if (!Array.isArray(payload.items)) {
+    return json(
+      { error: 'collect_feed_invalid_result', message: '本地渲染机返回的爆款流格式不完整。' },
+      502,
+      headers,
+    )
+  }
+  const feedItems = payload.items.filter(isFeedItemInput)
+  let added = 0
+  let updated = 0
+  try {
+    const result = await upsertFeedItems(env, profile.key, feedItems)
+    added = result.added
+    updated = result.updated
+  } catch (error) {
+    return json(
+      { error: 'store_failed', message: error instanceof Error ? error.message : '爆款流保存失败。' },
+      500,
+      headers,
+    )
+  }
+
+  // 同步后回写当前 profile 各启用种子账号的 last_synced_at / last_error
+  const seedSource =
+    isRecord(payload.sources) && isRecord(payload.sources.seed) ? payload.sources.seed : null
+  const syncEntries = seedSource && Array.isArray(seedSource.accounts) ? seedSource.accounts : []
+  const ownedIds = new Set(accounts.map(account => account.id))
+  for (const entry of syncEntries) {
+    if (!isRecord(entry) || typeof entry.id !== 'string' || !ownedIds.has(entry.id)) continue
+    try {
+      await updateAccountSync(env, profile.key, entry.id, {
+        ok: entry.ok === true,
+        ...(typeof entry.lastSyncedAt === 'number' ? { lastSyncedAt: entry.lastSyncedAt } : {}),
+        lastError: typeof entry.error === 'string' ? entry.error : null,
+      })
+    } catch {
+      // 单账号状态回写失败不影响本次已入库的爆款流结果
+    }
+  }
+
+  return json(
+    {
+      ok: true,
+      sources: payload.sources ?? null,
+      added,
+      updated,
+      stored: true,
+      ...(typeof payload.message === 'string' ? { message: payload.message } : {}),
+    },
+    200,
+    headers,
+  )
+}
+
+async function trendAccountsHandler(
+  request: Request,
+  env: TrendEnv,
+  url: URL,
+): Promise<Response> {
+  const rest = url.pathname.slice('/api/trend/accounts'.length)
+  const id = rest.startsWith('/') ? rest.slice(1) : rest
+  if (id && !validResourceId(id)) return json({ error: 'invalid_request' }, 400)
+  if (request.method !== 'GET' && !sameOrigin(request, url)) return json({ error: 'forbidden' }, 403)
+
+  const access = await trendAccess(request, env)
+  const profile = await profileKey(request, env, url)
+  const headers = profile.setCookie ? { 'Set-Cookie': profile.setCookie } : undefined
+  if (!access.allowed) {
+    return json({ error: 'subscription_required', message: access.message, entitlement: access }, 402, headers)
+  }
+  if (!trendStoreAvailable(env)) {
+    if (request.method === 'GET') {
+      return json(
+        {
+          accounts: [],
+          stored: false,
+          reason: 'd1_not_configured',
+          message: '当前部署未配置数据库，种子账号不会保存。',
+        },
+        200,
+        headers,
+      )
+    }
+    return json(
+      { error: 'd1_not_configured', message: '当前部署未配置数据库，无法保存种子账号。' },
+      501,
+      headers,
+    )
+  }
+
+  try {
+    if (request.method === 'GET' && !id) {
+      const accounts = await listAccounts(env, profile.key)
+      return json({ accounts, stored: true }, 200, headers)
+    }
+    if (request.method === 'POST' && !id) {
+      const body = await readJson(request)
+      const homepageUrl = typeof body?.homepageUrl === 'string' ? body.homepageUrl.trim() : ''
+      if (!isDouyinUrl(homepageUrl)) {
+        return json(
+          {
+            error: 'invalid_homepage_url',
+            message: '请提供有效的抖音主页链接（https://www.douyin.com/user/... 或 v.douyin.com 短链）。',
+          },
+          400,
+          headers,
+        )
+      }
+      const input: TrendSeedAccountInput = {
+        homepageUrl,
+        nickname: typeof body?.nickname === 'string' ? body.nickname.trim().slice(0, 100) : '',
+        category: typeof body?.category === 'string' ? body.category.trim().slice(0, 50) : '',
+      }
+      const account = await addAccount(env, profile.key, input)
+      return json({ account, stored: true }, 200, headers)
+    }
+    if ((request.method === 'PATCH' || request.method === 'PUT') && id) {
+      const body = await readJson(request)
+      const patch: Partial<TrendSeedAccountInput> = {}
+      if (body?.enabled !== undefined) {
+        if (typeof body.enabled !== 'boolean') {
+          return json({ error: 'invalid_request', message: 'enabled 必须是布尔值。' }, 400, headers)
+        }
+        patch.enabled = body.enabled
+      }
+      if (body?.nickname !== undefined) {
+        if (typeof body.nickname !== 'string') {
+          return json({ error: 'invalid_request', message: 'nickname 必须是字符串。' }, 400, headers)
+        }
+        patch.nickname = body.nickname
+      }
+      if (body?.category !== undefined) {
+        if (typeof body.category !== 'string') {
+          return json({ error: 'invalid_request', message: 'category 必须是字符串。' }, 400, headers)
+        }
+        patch.category = body.category
+      }
+      if (body?.homepageUrl !== undefined) {
+        const homepageUrl = typeof body.homepageUrl === 'string' ? body.homepageUrl.trim() : ''
+        if (!isDouyinUrl(homepageUrl)) {
+          return json({ error: 'invalid_homepage_url', message: '请提供有效的抖音主页链接。' }, 400, headers)
+        }
+        patch.homepageUrl = homepageUrl
+      }
+      if (Object.keys(patch).length === 0) {
+        return json({ error: 'invalid_request', message: '请提供要更新的字段（如 enabled）。' }, 400, headers)
+      }
+      const account = await updateAccount(env, profile.key, id, patch)
+      if (!account) return json({ error: 'account_not_found', message: '种子账号不存在。' }, 404, headers)
+      return json({ account, stored: true }, 200, headers)
+    }
+    if (request.method === 'DELETE' && id) {
+      const deleted = await deleteAccount(env, profile.key, id)
+      if (!deleted) return json({ error: 'account_not_found', message: '种子账号不存在。' }, 404, headers)
+      return json({ deleted: true, id }, 200, headers)
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message === 'account_exists') {
+      return json({ error: 'account_exists', message: '该抖音种子账号已添加，无需重复添加。' }, 409, headers)
+    }
+    return json(
+      { error: 'account_write_failed', message: error instanceof Error ? error.message : '种子账号保存失败。' },
+      500,
+      headers,
+    )
+  }
+  return json({ error: 'not_found' }, 404, headers)
+}
+
 /** `/api/trend/*` 统一入口（由 src/server.ts 挂载） */
 export async function handleTrendApi(
   request: Request,
@@ -590,6 +937,15 @@ export async function handleTrendApi(
   }
   if (path === '/api/trend/remix' && request.method === 'POST') {
     return trendRemixHandler(request, env, url)
+  }
+  if (path === '/api/trend/feed' && request.method === 'GET') {
+    return trendFeedHandler(request, env, url)
+  }
+  if (path === '/api/trend/feed/refresh' && request.method === 'POST') {
+    return trendFeedRefreshHandler(request, env, url)
+  }
+  if (path === '/api/trend/accounts' || path.startsWith('/api/trend/accounts/')) {
+    return trendAccountsHandler(request, env, url)
   }
   return json({ error: 'not_found' }, 404)
 }

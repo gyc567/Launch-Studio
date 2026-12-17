@@ -1,10 +1,12 @@
 /**
- * 爆款拆解 TrendLab · D1 持久化（S1）
+ * 爆款拆解 TrendLab · D1 持久化（S1 + S2）
  *
- * 复用项目唯一的 D1 绑定 `env.RATE_LIMIT_DB`，存放三张表：
+ * 复用项目唯一的 D1 绑定 `env.RATE_LIMIT_DB`：
  *   starter_trend_analyses  拆解历史（completed 存结构化 JSON，failed 存错误原因）
  *   starter_trend_products  用户商品卡（FABE + 人群 + 价格锚点）
  *   starter_trend_usage     按自然月（UTC YYYY-MM）统计拆解用量
+ *   starter_trend_feed      每日爆款流（hotlist 全站共享；seed 按 profile_id 隔离）
+ *   starter_trend_accounts  种子账号（按 profile_id 隔离，记录上次同步时间与错误）
  *
  * ⚠️ 诚实降级：D1 没配时 `trendStoreAvailable` 返回 false，读接口返回空列表，
  * 写接口抛 `d1_not_configured`，由 API 层如实告知前端，**不假装存上了**。
@@ -89,12 +91,116 @@ export interface TrendQuotaResult {
   month: string
 }
 
+export type TrendFeedSourceType = 'hotlist' | 'seed'
+export type TrendFeedFilter = 'all' | 'ai_drama' | 'commerce' | 'short_drama'
+
+export interface TrendFeedItem {
+  id: string
+  sourceType: TrendFeedSourceType
+  platform: string
+  title: string
+  url: string
+  pic?: string
+  hotValue?: number
+  author?: string
+  publishedAt?: string
+  category: string
+  isAiDrama: boolean
+  isCommerce: boolean
+  isShortDrama: boolean
+  reason: string
+  collectedAt: number
+}
+
+export interface TrendFeedItemInput {
+  id?: string
+  sourceType: TrendFeedSourceType
+  accountId?: string
+  platform?: string
+  title: string
+  url: string
+  pic?: string | null
+  hotValue?: number | null
+  author?: string | null
+  publishedAt?: string | null
+  category?: string
+  isAiDrama?: boolean
+  isCommerce?: boolean
+  isShortDrama?: boolean
+  reason?: string
+  collectedAt?: number
+}
+
+export interface ListFeedOptions {
+  filter?: TrendFeedFilter
+  limit?: number
+}
+
+export interface UpsertFeedResult {
+  added: number
+  updated: number
+  total: number
+}
+
+export interface TrendSeedAccount {
+  id: string
+  profileId: string
+  homepageUrl: string
+  nickname: string
+  category: string
+  enabled: boolean
+  lastSyncedAt: number | null
+  lastError: string | null
+  createdAt: number
+}
+
+export interface TrendSeedAccountInput {
+  homepageUrl: string
+  nickname?: string
+  category?: string
+  enabled?: boolean
+}
+
+export interface TrendAccountSyncInput {
+  ok: boolean
+  lastSyncedAt?: number
+  lastError?: string | null
+}
+
+interface TrendFeedRow {
+  id: string
+  sourceType: string
+  platform: string
+  title: string
+  url: string
+  pic: string | null
+  hotValue: number | null
+  author: string | null
+  publishedAt: string | null
+  category: string
+  isAiDrama: number
+  isCommerce: number
+  isShortDrama: number
+  reason: string
+  collectedAt: number
+}
+
 const ANALYSES_TABLE = 'starter_trend_analyses'
 const PRODUCTS_TABLE = 'starter_trend_products'
 const USAGE_TABLE = 'starter_trend_usage'
+const FEED_TABLE = 'starter_trend_feed'
+const ACCOUNTS_TABLE = 'starter_trend_accounts'
 
 const PRODUCT_COLUMNS = `id, profile_id AS profileId, name, audience, feature, advantage,
   benefit, evidence, price_anchor AS priceAnchor, created_at AS createdAt`
+
+const FEED_COLUMNS = `id, source_type AS sourceType, platform, title, url, pic,
+  hot_value AS hotValue, author, published_at AS publishedAt, category,
+  is_ai_drama AS isAiDrama, is_commerce AS isCommerce, is_short_drama AS isShortDrama,
+  reason, collected_at AS collectedAt`
+
+const ACCOUNT_COLUMNS = `id, profile_id AS profileId, homepage_url AS homepageUrl, nickname, category,
+  enabled, last_synced_at AS lastSyncedAt, last_error AS lastError, created_at AS createdAt`
 
 /**
  * 幂等建表（逐条执行，D1 的 prepare 不支持一次跑多条 SQL）。
@@ -135,6 +241,41 @@ async function ensureSchema(db: TrendD1): Promise<void> {
       count INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (profile_id, month)
     )`,
+    `CREATE TABLE IF NOT EXISTS ${FEED_TABLE} (
+      id TEXT PRIMARY KEY,
+      source_type TEXT NOT NULL,
+      profile_id TEXT,
+      account_id TEXT,
+      platform TEXT NOT NULL DEFAULT 'douyin',
+      title TEXT NOT NULL,
+      url TEXT NOT NULL UNIQUE,
+      pic TEXT,
+      hot_value INTEGER,
+      author TEXT,
+      published_at TEXT,
+      category TEXT NOT NULL DEFAULT '其他',
+      is_ai_drama INTEGER NOT NULL DEFAULT 0,
+      is_commerce INTEGER NOT NULL DEFAULT 0,
+      is_short_drama INTEGER NOT NULL DEFAULT 0,
+      reason TEXT NOT NULL DEFAULT '',
+      collected_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_starter_trend_feed_scope_collected
+      ON ${FEED_TABLE} (source_type, profile_id, collected_at DESC)`,
+    `CREATE TABLE IF NOT EXISTS ${ACCOUNTS_TABLE} (
+      id TEXT PRIMARY KEY,
+      profile_id TEXT NOT NULL,
+      homepage_url TEXT NOT NULL,
+      nickname TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      last_synced_at INTEGER,
+      last_error TEXT,
+      created_at INTEGER NOT NULL,
+      UNIQUE (profile_id, homepage_url)
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_starter_trend_accounts_profile_created
+      ON ${ACCOUNTS_TABLE} (profile_id, created_at DESC)`,
   ]
   try {
     for (const sql of statements) await db.prepare(sql).run()
@@ -476,4 +617,420 @@ export async function consumeAnalysisQuota(
     remaining: Math.max(0, safeLimit - used),
     month,
   }
+}
+
+/* -------------------------------------------------------------------------- */
+/* 每日爆款流（S2）                                                           */
+/* -------------------------------------------------------------------------- */
+
+function readFeedUrl(value: unknown): string {
+  const raw = cleanText(value, 2048)
+  if (!raw) return ''
+  try {
+    const parsed = new URL(raw)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? raw : ''
+  } catch {
+    return ''
+  }
+}
+
+function mapFeedRow(row: TrendFeedRow): TrendFeedItem {
+  return {
+    id: row.id,
+    sourceType: row.sourceType === 'seed' ? 'seed' : 'hotlist',
+    platform: row.platform || 'douyin',
+    title: row.title ?? '',
+    url: row.url,
+    ...(row.pic ? { pic: row.pic } : {}),
+    ...(row.hotValue !== null && row.hotValue !== undefined ? { hotValue: Number(row.hotValue) } : {}),
+    ...(row.author ? { author: row.author } : {}),
+    ...(row.publishedAt ? { publishedAt: row.publishedAt } : {}),
+    category: row.category || '其他',
+    isAiDrama: Number(row.isAiDrama) === 1,
+    isCommerce: Number(row.isCommerce) === 1,
+    isShortDrama: Number(row.isShortDrama) === 1,
+    reason: row.reason ?? '',
+    collectedAt: Number(row.collectedAt) || 0,
+  }
+}
+
+/**
+ * 按 url 去重 upsert 爆款流条目。
+ * 归属规则：hotlist 的 profile_id 恒为 NULL（全站共享）；seed 归属调用方 profileId。
+ * 同一 url 重复采集时更新热度、分类与打标结果，保留原行 id 不变。
+ */
+export async function upsertFeedItems(
+  env: TrendStoreEnv,
+  profileId: string,
+  items: TrendFeedItemInput[],
+): Promise<UpsertFeedResult> {
+  const db = requireDb(env, profileId)
+  await ensureSchema(db)
+  const byUrl = new Map<string, TrendFeedItemInput>()
+  for (const item of Array.isArray(items) ? items : []) {
+    if (!item || typeof item !== 'object') continue
+    const url = readFeedUrl(item.url)
+    const title = cleanText(item.title, 500)
+    if (!url || !title) continue
+    byUrl.set(url, { ...item, url, title })
+  }
+
+  let added = 0
+  let updated = 0
+  for (const [url, item] of byUrl) {
+    const sourceType: TrendFeedSourceType = item.sourceType === 'seed' ? 'seed' : 'hotlist'
+    const ownerProfileId = sourceType === 'seed' ? profileId : null
+    const accountId = sourceType === 'seed' ? cleanText(item.accountId, 64) || null : null
+    const platform = cleanText(item.platform, 50) || 'douyin'
+    const pic = readFeedUrl(item.pic) || null
+    const hotValue =
+      item.hotValue !== null && item.hotValue !== undefined && Number.isFinite(Number(item.hotValue))
+        ? Math.round(Number(item.hotValue))
+        : null
+    const author = cleanText(item.author, 100) || null
+    const publishedAt = cleanText(item.publishedAt, 60) || null
+    const category = cleanText(item.category, 30) || '其他'
+    const reason = cleanText(item.reason, 100)
+    const collectedAt = Number.isFinite(Number(item.collectedAt)) ? Number(item.collectedAt) : Date.now()
+
+    const existing = await db
+      .prepare(`SELECT id FROM ${FEED_TABLE} WHERE url = ?`)
+      .bind(url)
+      .first<{ id: string }>()
+    if (existing) updated += 1
+    else added += 1
+
+    await db
+      .prepare(
+        `INSERT INTO ${FEED_TABLE}
+           (id, source_type, profile_id, account_id, platform, title, url, pic, hot_value,
+            author, published_at, category, is_ai_drama, is_commerce, is_short_drama, reason, collected_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(url) DO UPDATE SET
+           source_type = excluded.source_type,
+           profile_id = excluded.profile_id,
+           account_id = excluded.account_id,
+           platform = excluded.platform,
+           title = excluded.title,
+           pic = excluded.pic,
+           hot_value = excluded.hot_value,
+           author = excluded.author,
+           published_at = excluded.published_at,
+           category = excluded.category,
+           is_ai_drama = excluded.is_ai_drama,
+           is_commerce = excluded.is_commerce,
+           is_short_drama = excluded.is_short_drama,
+           reason = excluded.reason,
+           collected_at = excluded.collected_at`,
+      )
+      .bind(
+        cleanText(item.id, 64) || crypto.randomUUID(),
+        sourceType,
+        ownerProfileId,
+        accountId,
+        platform,
+        item.title,
+        url,
+        pic,
+        hotValue,
+        author,
+        publishedAt,
+        category,
+        item.isAiDrama ? 1 : 0,
+        item.isCommerce ? 1 : 0,
+        item.isShortDrama ? 1 : 0,
+        reason,
+        collectedAt,
+      )
+      .run()
+  }
+  return { added, updated, total: added + updated }
+}
+
+/**
+ * 读取爆款流：公共热榜全站共享，种子账号作品只返回当前 profile 的。
+ */
+export async function listFeed(
+  env: TrendStoreEnv,
+  profileId: string,
+  options: ListFeedOptions = {},
+): Promise<TrendFeedItem[]> {
+  const db = env.RATE_LIMIT_DB
+  if (!db || !profileId) return []
+  const filter = options.filter ?? 'all'
+  const flagColumn =
+    filter === 'ai_drama'
+      ? 'is_ai_drama'
+      : filter === 'commerce'
+        ? 'is_commerce'
+        : filter === 'short_drama'
+          ? 'is_short_drama'
+          : null
+  const safeLimit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 50) || 50))
+  const conditions = ["(source_type = 'hotlist' OR (source_type = 'seed' AND profile_id = ?))"]
+  if (flagColumn) conditions.push(`${flagColumn} = 1`)
+  try {
+    await ensureSchema(db)
+    const { results } = await db
+      .prepare(
+        `SELECT ${FEED_COLUMNS}
+         FROM ${FEED_TABLE}
+         WHERE ${conditions.join(' AND ')}
+         ORDER BY collected_at DESC, COALESCE(hot_value, 0) DESC, id DESC
+         LIMIT ?`,
+      )
+      .bind(profileId, safeLimit)
+      .all<TrendFeedRow>()
+    return results.map(mapFeedRow)
+  } catch {
+    return []
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* 种子账号（S2，按 profile_id 隔离）                                         */
+/* -------------------------------------------------------------------------- */
+
+function mapAccountRow(row: TrendSeedAccount): TrendSeedAccount {
+  return {
+    id: row.id,
+    profileId: row.profileId,
+    homepageUrl: row.homepageUrl,
+    nickname: row.nickname ?? '',
+    category: row.category ?? '',
+    enabled: Number(row.enabled) !== 0,
+    lastSyncedAt: row.lastSyncedAt ?? null,
+    lastError: row.lastError ?? null,
+    createdAt: Number(row.createdAt) || 0,
+  }
+}
+
+export async function listAccounts(
+  env: TrendStoreEnv,
+  profileId: string,
+): Promise<TrendSeedAccount[]> {
+  const db = env.RATE_LIMIT_DB
+  if (!db || !profileId) return []
+  try {
+    await ensureSchema(db)
+    const { results } = await db
+      .prepare(
+        `SELECT ${ACCOUNT_COLUMNS}
+         FROM ${ACCOUNTS_TABLE}
+         WHERE profile_id = ?
+         ORDER BY created_at DESC, id DESC`,
+      )
+      .bind(profileId)
+      .all<TrendSeedAccount>()
+    return results.map(mapAccountRow)
+  } catch {
+    return []
+  }
+}
+
+export async function getAccount(
+  env: TrendStoreEnv,
+  profileId: string,
+  id: string,
+): Promise<TrendSeedAccount | null> {
+  const db = env.RATE_LIMIT_DB
+  if (!db || !profileId || !id) return null
+  try {
+    await ensureSchema(db)
+    const row = await db
+      .prepare(`SELECT ${ACCOUNT_COLUMNS} FROM ${ACCOUNTS_TABLE} WHERE id = ? AND profile_id = ?`)
+      .bind(id, profileId)
+      .first<TrendSeedAccount>()
+    return row ? mapAccountRow(row) : null
+  } catch {
+    return null
+  }
+}
+
+function normalizeAccountInput(input: TrendSeedAccountInput): {
+  homepageUrl: string
+  nickname: string
+  category: string
+  enabled: boolean
+} {
+  const homepageUrl = readFeedUrl(input.homepageUrl)
+  if (!homepageUrl) throw new Error('account_homepage_invalid')
+  return {
+    homepageUrl,
+    nickname: cleanText(input.nickname, 100),
+    category: cleanText(input.category, 50),
+    enabled: input.enabled !== false,
+  }
+}
+
+export async function addAccount(
+  env: TrendStoreEnv,
+  profileId: string,
+  input: TrendSeedAccountInput,
+): Promise<TrendSeedAccount> {
+  const db = requireDb(env, profileId)
+  await ensureSchema(db)
+  const normalized = normalizeAccountInput(input)
+  const duplicate = await db
+    .prepare(`SELECT id FROM ${ACCOUNTS_TABLE} WHERE profile_id = ? AND homepage_url = ?`)
+    .bind(profileId, normalized.homepageUrl)
+    .first<{ id: string }>()
+  if (duplicate) throw new Error('account_exists')
+
+  const account: TrendSeedAccount = {
+    id: crypto.randomUUID(),
+    profileId,
+    ...normalized,
+    lastSyncedAt: null,
+    lastError: null,
+    createdAt: Date.now(),
+  }
+  await db
+    .prepare(
+      `INSERT INTO ${ACCOUNTS_TABLE}
+         (id, profile_id, homepage_url, nickname, category, enabled, last_synced_at, last_error, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
+    )
+    .bind(
+      account.id,
+      profileId,
+      account.homepageUrl,
+      account.nickname,
+      account.category,
+      account.enabled ? 1 : 0,
+      account.createdAt,
+    )
+    .run()
+  return account
+}
+
+/**
+ * 整体替换当前 profile 的种子账号列表。
+ * 先校验全部输入，避免脏数据把已有列表清空；同一批次内按 homepage_url 去重。
+ */
+export async function replaceAccounts(
+  env: TrendStoreEnv,
+  profileId: string,
+  inputs: TrendSeedAccountInput[],
+): Promise<TrendSeedAccount[]> {
+  const db = requireDb(env, profileId)
+  await ensureSchema(db)
+  const byUrl = new Map<string, ReturnType<typeof normalizeAccountInput>>()
+  for (const input of Array.isArray(inputs) ? inputs : []) {
+    const normalized = normalizeAccountInput(input)
+    byUrl.set(normalized.homepageUrl, normalized)
+  }
+  await db.prepare(`DELETE FROM ${ACCOUNTS_TABLE} WHERE profile_id = ?`).bind(profileId).run()
+  const now = Date.now()
+  for (const [index, normalized] of [...byUrl.values()].entries()) {
+    await db
+      .prepare(
+        `INSERT INTO ${ACCOUNTS_TABLE}
+           (id, profile_id, homepage_url, nickname, category, enabled, last_synced_at, last_error, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
+      )
+      .bind(
+        crypto.randomUUID(),
+        profileId,
+        normalized.homepageUrl,
+        normalized.nickname,
+        normalized.category,
+        normalized.enabled ? 1 : 0,
+        now + index,
+      )
+      .run()
+  }
+  return listAccounts(env, profileId)
+}
+
+export async function updateAccount(
+  env: TrendStoreEnv,
+  profileId: string,
+  id: string,
+  patch: Partial<TrendSeedAccountInput>,
+): Promise<TrendSeedAccount | null> {
+  const db = requireDb(env, profileId)
+  const existing = await getAccount(env, profileId, id)
+  if (!existing) return null
+  const next = {
+    homepageUrl:
+      patch.homepageUrl !== undefined ? readFeedUrl(patch.homepageUrl) : existing.homepageUrl,
+    nickname: patch.nickname !== undefined ? cleanText(patch.nickname, 100) : existing.nickname,
+    category: patch.category !== undefined ? cleanText(patch.category, 50) : existing.category,
+    enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : existing.enabled,
+  }
+  if (!next.homepageUrl) throw new Error('account_homepage_invalid')
+  if (next.homepageUrl !== existing.homepageUrl) {
+    const duplicate = await db
+      .prepare(`SELECT id FROM ${ACCOUNTS_TABLE} WHERE profile_id = ? AND homepage_url = ?`)
+      .bind(profileId, next.homepageUrl)
+      .first<{ id: string }>()
+    if (duplicate) throw new Error('account_exists')
+  }
+  await db
+    .prepare(
+      `UPDATE ${ACCOUNTS_TABLE}
+       SET homepage_url = ?, nickname = ?, category = ?, enabled = ?
+       WHERE id = ? AND profile_id = ?`,
+    )
+    .bind(next.homepageUrl, next.nickname, next.category, next.enabled ? 1 : 0, id, profileId)
+    .run()
+  return { ...existing, ...next }
+}
+
+export async function deleteAccount(
+  env: TrendStoreEnv,
+  profileId: string,
+  id: string,
+): Promise<boolean> {
+  const db = requireDb(env, profileId)
+  const existing = await getAccount(env, profileId, id)
+  if (!existing) return false
+  await db.prepare(`DELETE FROM ${ACCOUNTS_TABLE} WHERE id = ? AND profile_id = ?`).bind(id, profileId).run()
+  return true
+}
+
+/**
+ * 同步后更新种子账号状态：
+ *   成功 → 刷新 last_synced_at 并清空 last_error
+ *   失败 → 如实写入 last_error（保留上次成功同步时间，除非显式传入 lastSyncedAt）
+ */
+export async function updateAccountSync(
+  env: TrendStoreEnv,
+  profileId: string,
+  id: string,
+  sync: TrendAccountSyncInput,
+): Promise<boolean> {
+  const db = requireDb(env, profileId)
+  const existing = await getAccount(env, profileId, id)
+  if (!existing) return false
+  if (sync.ok) {
+    await db
+      .prepare(
+        `UPDATE ${ACCOUNTS_TABLE}
+         SET last_synced_at = ?, last_error = NULL
+         WHERE id = ? AND profile_id = ?`,
+      )
+      .bind(sync.lastSyncedAt ?? Date.now(), id, profileId)
+      .run()
+  } else if (sync.lastSyncedAt !== undefined) {
+    await db
+      .prepare(
+        `UPDATE ${ACCOUNTS_TABLE}
+         SET last_synced_at = ?, last_error = ?
+         WHERE id = ? AND profile_id = ?`,
+      )
+      .bind(sync.lastSyncedAt, cleanText(sync.lastError, 1000) || '同步失败', id, profileId)
+      .run()
+  } else {
+    await db
+      .prepare(
+        `UPDATE ${ACCOUNTS_TABLE}
+         SET last_error = ?
+         WHERE id = ? AND profile_id = ?`,
+      )
+      .bind(cleanText(sync.lastError, 1000) || '同步失败', id, profileId)
+      .run()
+  }
+  return true
 }
