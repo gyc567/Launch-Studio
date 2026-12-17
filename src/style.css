@@ -558,3 +558,134 @@ audio { max-width: 100%; }
   font-size: 12px;
   color: var(--muted, #8a8f98);
 }
+
+/* 爆款拆解 TrendLab（S1）：复用 clip-panel / clip-plan / clip-subscribe 与 --a7s-* 设计令牌 */
+.trend-panel { display: grid; gap: 16px; text-align: left; }
+.trend-status, .trend-section {
+  display: grid; gap: 14px; padding: 20px 22px;
+  background: var(--a7s-surface); border: 1px solid var(--a7s-hairline);
+  border-radius: var(--a7s-corner-lg); box-shadow: var(--a7s-shadow);
+}
+.trend-status {
+  grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px 20px;
+  padding: 16px 20px;
+}
+.trend-status-main { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.trend-status-main .trend-card-label { flex-basis: 100%; margin: 0; }
+.trend-status-metrics { display: flex; gap: 22px; }
+.trend-status-metric { display: grid; gap: 2px; text-align: right; }
+.trend-status-metric strong { font-size: 18px; font-variant-numeric: tabular-nums; }
+.trend-status-metric small { font-size: 12px; }
+.trend-upgrade {
+  grid-column: 1 / -1; margin: 0; padding-top: 8px;
+  border-top: 1px solid var(--a7s-hairline);
+  color: var(--a7s-seal-text); font-size: 13px; font-weight: 500;
+}
+.trend-section > .trend-hint, .trend-status > .trend-hint { grid-column: 1 / -1; }
+.trend-section h3 { margin: 0; font-family: var(--a7s-serif); font-size: 16.5px; font-weight: 600; }
+.trend-section p { margin: 0; font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
+.trend-form { display: grid; gap: 8px; }
+.trend-product-form { padding-bottom: 14px; border-bottom: 1px solid var(--a7s-hairline); }
+.trend-feed-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.trend-feed-row > .trend-input, .trend-feed-row > .trend-select { flex: 1 1 240px; min-width: 0; }
+.trend-input, .trend-select, .trend-textarea {
+  display: block; width: 100%; padding: 9px 12px; border-radius: 10px;
+  border: 1px solid var(--a7s-hairline); background: var(--a7s-paper); color: var(--a7s-ink);
+  font-size: 14px; line-height: 1.55;
+}
+.trend-textarea { resize: vertical; }
+.trend-input:focus, .trend-select:focus, .trend-textarea:focus { outline: none; border-color: var(--a7s-seal); }
+.trend-input:disabled, .trend-select:disabled, .trend-textarea:disabled { opacity: .6; }
+.trend-history { display: grid; gap: 6px; }
+.trend-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
+.trend-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.trend-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.trend-card {
+  display: grid; gap: 4px; align-content: start; padding: 12px 14px;
+  background: var(--a7s-paper); border: 1px solid var(--a7s-hairline); border-radius: 10px;
+}
+.trend-card ul { margin: 4px 0 0; padding-left: 18px; font-size: 13px; color: var(--a7s-ink-muted); }
+.trend-card-label { display: block; font-size: 12.5px; font-weight: 550; color: var(--a7s-ink-muted); }
+.trend-hook { gap: 12px; }
+.trend-hook-badges { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.trend-tag {
+  display: inline-flex; align-items: center; gap: 4px; width: fit-content;
+  padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 550;
+  background: var(--a7s-wash); color: var(--a7s-ink-muted); white-space: nowrap;
+}
+.trend-tag-accent { background: var(--a7s-seal-soft); color: var(--a7s-seal-text); }
+.trend-tag-danger {
+  background: color-mix(in srgb, #c92a2a 12%, transparent);
+  color: #b42318; border: 1px solid color-mix(in srgb, #c92a2a 26%, transparent);
+}
+.trend-tag-warn {
+  background: color-mix(in srgb, #d97706 13%, transparent);
+  color: #b45309; border: 1px solid color-mix(in srgb, #d97706 26%, transparent);
+}
+:root[data-theme="dark"] .trend-tag-danger,
+:root:not([data-theme="light"]) .trend-tag-danger { color: #ff8a80; }
+:root[data-theme="dark"] .trend-tag-warn,
+:root:not([data-theme="light"]) .trend-tag-warn { color: #fbbf24; }
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .trend-tag-danger { color: #b42318; }
+  :root:not([data-theme="light"]) .trend-tag-warn { color: #b45309; }
+}
+.trend-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.trend-remix-bar {
+  display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 16px; align-items: end;
+}
+.trend-remix-picker, .trend-remix-action { display: grid; gap: 6px; align-content: end; }
+.trend-remix-action .primary { justify-self: start; }
+.trend-hint, .trend-notice { color: var(--a7s-ink-muted); font-size: 13px; line-height: 1.55; }
+.trend-notice { color: var(--a7s-seal-text); font-weight: 500; }
+.trend-meta { display: grid; gap: 4px; justify-items: start; }
+.trend-meta h3 { font-size: 18px; }
+.trend-source-link { padding: 0; min-height: 30px; color: var(--a7s-seal-text); text-decoration: none; }
+.trend-source-link:hover { text-decoration: underline; }
+.trend-nowrap { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.trend-table-wrap { overflow-x: auto; border: 1px solid var(--a7s-hairline); border-radius: 10px; }
+.trend-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.trend-table th, .trend-table td {
+  padding: 10px 12px; text-align: left; vertical-align: top;
+  border-bottom: 1px solid var(--a7s-hairline); line-height: 1.55;
+}
+.trend-table tbody tr:last-child td { border-bottom: 0; }
+.trend-table th { font-size: 12.5px; font-weight: 600; color: var(--a7s-ink-muted); background: var(--a7s-paper); }
+.trend-table td:nth-child(5), .trend-table td:nth-child(6) { min-width: 160px; }
+.trend-compliance { display: grid; gap: 6px; }
+.trend-compliance ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.trend-compliance li { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 13.5px; }
+.trend-brief {
+  display: grid; gap: 4px; padding: 12px 14px; border-left: 3px solid var(--a7s-seal);
+  background: var(--a7s-seal-soft); border-radius: 0 10px 10px 0;
+}
+.trend-remix-beats { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.trend-remix-beats .panel-heading { padding-bottom: 6px; }
+.trend-integration { display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; }
+.trend-time { font-family: var(--a7s-mono); font-size: 12.5px; color: var(--a7s-ink-muted); }
+.trend-plans { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; width: 100%; }
+
+/* 爆款拆解 · 情绪曲线（对齐一键剪辑爆点曲线，使用 --a7s-* 令牌适配明暗主题） */
+.trend-curve { margin: 0; }
+.trend-curve-svg {
+  display: block; width: 100%; height: auto;
+  background: var(--a7s-paper); border: 1px solid var(--a7s-hairline); border-radius: 10px;
+}
+.trend-curve-axis { font-size: 10px; fill: var(--a7s-ink-muted); font-variant-numeric: tabular-nums; }
+.trend-curve-score { font-size: 11px; font-weight: 600; fill: var(--a7s-seal-text); font-variant-numeric: tabular-nums; }
+.trend-curve-role { font-size: 11.5px; font-weight: 600; fill: var(--a7s-ink); }
+.trend-curve-emotion { font-size: 10.5px; fill: var(--a7s-ink-muted); }
+
+@media (max-width: 720px) {
+  .trend-grid-3, .trend-grid-4, .trend-plans { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .trend-remix-bar { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 600px) {
+  .trend-status, .trend-section { padding: 16px; }
+  .trend-status { grid-template-columns: minmax(0, 1fr); }
+  .trend-status-metrics { justify-content: space-between; }
+  .trend-status-metric { text-align: left; }
+  .trend-grid-2, .trend-grid-3, .trend-grid-4, .trend-plans { grid-template-columns: minmax(0, 1fr); }
+  .trend-feed-row .primary { width: 100%; }
+}

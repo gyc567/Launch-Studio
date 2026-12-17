@@ -1,0 +1,374 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+import { parseTrendAnalysis } from '../../src/trend/schema.ts'
+import { TREND_PLANS, trendEntitlement, trendPlanIdFromSku } from '../../src/trend/plans.ts'
+import {
+  consumeAnalysisQuota,
+  createProduct,
+  currentMonth,
+  deleteProduct,
+  getAnalysis,
+  getMonthlyUsage,
+  getProduct,
+  listAnalyses,
+  listProducts,
+  saveAnalysis,
+  trendStoreAvailable,
+  updateProduct,
+} from '../../src/trend/store.ts'
+
+/** 内存 SQLite 版 D1：与 tests/media/runtime-hardening.mjs 同一套接法，跑真实 SQL */
+function localD1(database) {
+  return {
+    prepare(sql) {
+      const stmt = database.prepare(sql)
+      function bound(params) {
+        return {
+          bind: (...values) => bound(values),
+          async first() { return stmt.get(...params) ?? null },
+          async all() { return { results: stmt.all(...params) } },
+          async run() { return { meta: { changes: Number(stmt.run(...params).changes) } } },
+        }
+      }
+      return bound([])
+    },
+  }
+}
+
+function memoryEnv(t) {
+  const sqlite = new DatabaseSync(':memory:')
+  t.after(() => sqlite.close())
+  return { sqlite, env: { RATE_LIMIT_DB: localD1(sqlite) } }
+}
+
+const sampleAnalysis = {
+  video_meta: {
+    platform: 'douyin',
+    url: 'https://v.douyin.com/example/',
+    title: '厨房油污一喷即净？实测给你看',
+    duration_sec: 38,
+    category: '家清',
+    transcript: [
+      { start: 0, end: 2.5, text: '别再拿钢丝球刷锅了！' },
+      { start: 2.5, end: 6, text: '你看这锅底的黑垢' },
+    ],
+  },
+  hook_3s: {
+    time_range: '0.0-3.0s',
+    visual_hook: '特写烧焦的锅底，钢丝球一刷掉漆',
+    copy_hook: '别再拿钢丝球刷锅了！',
+    hook_type: '痛点',
+    strength_score: 9,
+  },
+  plot_beats: [
+    { role: '立靶子', time_range: '0-6s', emotion: '焦虑', intensity: 7, copy: '锅底黑垢越刷越花', visual: '特写锅底' },
+    { role: '真问题', time_range: '6-15s', emotion: '紧张', intensity: 9, copy: '涂层掉了全吃进肚子里' },
+    { role: '落点', time_range: '28-35s', emotion: '惊喜', intensity: 6, copy: '喷上静置三分钟，一擦就亮' },
+  ],
+  product_pitch: {
+    first_appear_sec: 14,
+    fabe: {
+      F: '含生物酶分解配方',
+      A: '不用费力擦洗就能软化油垢',
+      B: '三分钟搞定陈年黑锅，不伤手也不伤锅',
+      E: '视频同屏计时擦拭对比',
+    },
+    is_cause_of_twist: true,
+  },
+  closing_copy: {
+    price_anchor: '超市一瓶的钱今天到手三瓶',
+    urgency: '库存只有两百单',
+    cta: '点左下角小黄车直接拍',
+    compliance_risks: ['「最」字绝对化用语需替换'],
+  },
+  remix_brief: '保留「立靶子→真问题→落点」结构，把产品换成用户的油污净',
+}
+
+/* -------------------------------------------------------------------------- */
+/* 1. parseTrendAnalysis                                                      */
+/* -------------------------------------------------------------------------- */
+
+test('parseTrendAnalysis 正例：完整拆解结果原样保留', () => {
+  const parsed = parseTrendAnalysis(sampleAnalysis)
+  assert.deepEqual(parsed, sampleAnalysis)
+})
+
+test('parseTrendAnalysis 可选字段缺失时补合理默认值', () => {
+  const parsed = parseTrendAnalysis({
+    hook_3s: { copy_hook: '你敢信？' },
+    plot_beats: [{ role: '悬念', copy: '结局反转了' }],
+  })
+  assert.equal(parsed.video_meta.platform, '')
+  assert.equal(parsed.video_meta.duration_sec, 0)
+  assert.equal(parsed.video_meta.title, undefined)
+  assert.equal(parsed.hook_3s.time_range, '0.0-3.0s')
+  assert.equal(parsed.hook_3s.copy_hook, '你敢信？')
+  assert.equal(parsed.hook_3s.strength_score, 0)
+  assert.equal(parsed.plot_beats.length, 1)
+  assert.equal(parsed.plot_beats[0].intensity, 0)
+  assert.deepEqual(parsed.product_pitch, {
+    first_appear_sec: 0,
+    fabe: { F: '', A: '', B: '', E: '' },
+    is_cause_of_twist: false,
+  })
+  assert.deepEqual(parsed.closing_copy, {
+    price_anchor: '',
+    urgency: '',
+    cta: '',
+    compliance_risks: [],
+  })
+  assert.equal(parsed.remix_brief, '')
+})
+
+test('parseTrendAnalysis 脏 JSON 容错：代码围栏、前后解释、尾逗号、字符串数字', () => {
+  const dirty = `好的，以下是这条视频的拆解结果：
+\`\`\`json
+{
+  "video_meta": { "platform": "douyin", "url": "https://v.douyin.com/abc/", "duration_sec": "38.0s", },
+  "hook_3s": {
+    "time_range": "0-3s",
+    "visual_hook": "特写",
+    "copy_hook": "别再买了",
+    "hook_type": "反常识",
+    "strength_score": "8.5",
+  },
+  "plot_beats": [
+    { "role": "立靶子", "time_range": "0-5s", "emotion": "好奇", "intensity": "7", "copy": "第一句", },
+  ],
+  "product_pitch": {
+    "first_appear_sec": "14秒",
+    "fabe": { "F": "配方", "A": "快", "B": "省事", "E": "实测" },
+    "is_cause_of_twist": "true",
+  },
+  "closing_copy": { "price_anchor": "99 三瓶", "urgency": "最后一天", "cta": "点购物车", "compliance_risks": "绝对化用语，夸大宣传" },
+  "remix_brief": "换成自家产品"
+}
+\`\`\`
+希望对你有帮助！`
+  const parsed = parseTrendAnalysis(dirty)
+  assert.equal(parsed.video_meta.duration_sec, 38)
+  assert.equal(parsed.hook_3s.strength_score, 8.5)
+  assert.equal(parsed.plot_beats.length, 1)
+  assert.equal(parsed.plot_beats[0].intensity, 7)
+  assert.equal(parsed.product_pitch.first_appear_sec, 14)
+  assert.equal(parsed.product_pitch.is_cause_of_twist, true)
+  assert.deepEqual(parsed.closing_copy.compliance_risks, ['绝对化用语', '夸大宣传'])
+
+  // 二次序列化的 JSON 字符串也能解开
+  const doubleEncoded = parseTrendAnalysis(JSON.stringify(JSON.stringify(sampleAnalysis)))
+  assert.equal(doubleEncoded.hook_3s.hook_type, '痛点')
+})
+
+test('parseTrendAnalysis 反例：缺 hook_3s、plot_beats 为空或脏文本必须报错', () => {
+  assert.throws(() => parseTrendAnalysis({ plot_beats: [{ role: 'x' }] }), /hook_3s/)
+  assert.throws(() => parseTrendAnalysis({ hook_3s: null, plot_beats: [{ role: 'x' }] }), /hook_3s/)
+  assert.throws(() => parseTrendAnalysis({ hook_3s: {} }), /plot_beats/)
+  assert.throws(() => parseTrendAnalysis({ hook_3s: {}, plot_beats: [] }), /plot_beats/)
+  assert.throws(() => parseTrendAnalysis({ hook_3s: {}, plot_beats: ['不是对象'] }), /plot_beats\[0\]/)
+  assert.throws(() => parseTrendAnalysis('完全不是 JSON 的一段回答'), /JSON/)
+  assert.throws(() => parseTrendAnalysis('{broken json'), /JSON/)
+  assert.throws(() => parseTrendAnalysis(null), /JSON/)
+  assert.throws(() => parseTrendAnalysis(undefined), /JSON/)
+})
+
+/* -------------------------------------------------------------------------- */
+/* 2. trendEntitlement                                                        */
+/* -------------------------------------------------------------------------- */
+
+test('trendEntitlement：三档套餐价格、额度与功能开关', () => {
+  assert.equal(TREND_PLANS.lite.price, 99)
+  assert.equal(TREND_PLANS.lite.monthlyAnalyses, 30)
+  assert.equal(TREND_PLANS.lite.canRemix, false)
+  assert.equal(TREND_PLANS.lite.canRender, false)
+
+  assert.equal(TREND_PLANS.pro.price, 199)
+  assert.equal(TREND_PLANS.pro.monthlyAnalyses, 150)
+  assert.equal(TREND_PLANS.pro.canRemix, true)
+  assert.equal(TREND_PLANS.pro.canRender, false)
+
+  assert.equal(TREND_PLANS.studio.price, 299)
+  assert.equal(TREND_PLANS.studio.monthlyAnalyses, 500)
+  assert.equal(TREND_PLANS.studio.canRemix, true)
+  assert.equal(TREND_PLANS.studio.canRender, true)
+
+  for (const planId of ['lite', 'pro', 'studio']) {
+    const access = trendEntitlement({ commerceEnabled: true, subscriptionStatus: 'active', planId })
+    assert.equal(access.allowed, true)
+    assert.equal(access.reason, 'subscribed')
+    assert.equal(access.planId, planId)
+    assert.equal(access.monthlyAnalyses, TREND_PLANS[planId].monthlyAnalyses)
+    assert.equal(access.canRemix, TREND_PLANS[planId].canRemix)
+    assert.equal(access.canRender, TREND_PLANS[planId].canRender)
+  }
+})
+
+test('trendEntitlement：commerce 未启用时 demo 放行并默认 pro 权益', () => {
+  const demo = trendEntitlement({ commerceEnabled: false })
+  assert.equal(demo.allowed, true)
+  assert.equal(demo.reason, 'demo')
+  assert.equal(demo.planId, 'pro')
+  assert.equal(demo.monthlyAnalyses, 150)
+  assert.equal(demo.canRemix, true)
+  assert.equal(demo.canRender, false)
+  assert.equal(demo.plans.length, 3)
+})
+
+test('trendEntitlement：未订阅与已过期一律锁住，不误放行', () => {
+  const required = trendEntitlement({ commerceEnabled: true, subscriptionStatus: null, planId: 'studio' })
+  assert.equal(required.allowed, false)
+  assert.equal(required.reason, 'subscription_required')
+  assert.equal(required.monthlyAnalyses, 0)
+  assert.equal(required.canRemix, false)
+  assert.equal(required.canRender, false)
+
+  const expired = trendEntitlement({ commerceEnabled: true, subscriptionStatus: 'ended', planId: 'pro' })
+  assert.equal(expired.allowed, false)
+  assert.equal(expired.reason, 'subscription_expired')
+  assert.equal(expired.canRemix, false)
+
+  assert.equal(trendPlanIdFromSku('trend_studio_monthly'), 'studio')
+  assert.equal(trendPlanIdFromSku('clip_pro'), 'pro')
+  assert.equal(trendPlanIdFromSku('unknown'), null)
+})
+
+/* -------------------------------------------------------------------------- */
+/* 3. store.ts（内存 D1）                                                     */
+/* -------------------------------------------------------------------------- */
+
+test('store：无 D1 绑定时如实降级，不假装存上', async () => {
+  assert.equal(trendStoreAvailable({}), false)
+  assert.deepEqual(await listAnalyses({}, 'owner-1'), [])
+  assert.deepEqual(await listProducts({}, 'owner-1'), [])
+  assert.equal(await getMonthlyUsage({}, 'owner-1'), 0)
+  await assert.rejects(
+    () => saveAnalysis({}, 'owner-1', { url: 'https://x', status: 'failed', error: 'x' }),
+    /d1_not_configured/,
+  )
+  await assert.rejects(() => consumeAnalysisQuota({}, 'owner-1', 30), /d1_not_configured/)
+})
+
+test('store：幂等建表（自动建表与 0003 迁移文件可重复执行）', async t => {
+  const { sqlite, env } = memoryEnv(t)
+  // 未跑迁移时直接读写，自动建表
+  assert.deepEqual(await listAnalyses(env, 'owner-1'), [])
+  // 再跑正规迁移文件，IF NOT EXISTS 不应报错或清数据
+  const migration = readFileSync(new URL('../../migrations/0003_trend_lab.sql', import.meta.url), 'utf8')
+  sqlite.exec(migration)
+  await saveAnalysis(env, 'owner-1', { url: 'https://v.douyin.com/a/', status: 'completed', analysis: sampleAnalysis })
+  // 再次触发 ensureSchema + 重复执行迁移，数据仍在
+  sqlite.exec(migration)
+  const list = await listAnalyses(env, 'owner-1')
+  assert.equal(list.length, 1)
+  const tables = sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'starter_trend_%' ORDER BY name").all()
+  assert.deepEqual(tables.map(row => row.name), [
+    'starter_trend_analyses',
+    'starter_trend_products',
+    'starter_trend_usage',
+  ])
+})
+
+test('store：拆解保存、摘要列表（不带大 JSON）、单条详情与身份隔离', async t => {
+  const { env } = memoryEnv(t)
+  const completed = await saveAnalysis(env, 'owner-1', {
+    url: 'https://v.douyin.com/a/',
+    status: 'completed',
+    analysis: sampleAnalysis,
+    createdAt: 1000,
+  })
+  const failed = await saveAnalysis(env, 'owner-1', {
+    url: 'https://v.douyin.com/b/',
+    status: 'failed',
+    error: '视频下载失败',
+    createdAt: 2000,
+  })
+  await saveAnalysis(env, 'owner-2', {
+    url: 'https://v.douyin.com/c/',
+    status: 'completed',
+    analysis: sampleAnalysis,
+    createdAt: 3000,
+  })
+
+  const list = await listAnalyses(env, 'owner-1')
+  assert.equal(list.length, 2)
+  assert.equal(list[0].id, failed.id)
+  assert.equal(list[0].status, 'failed')
+  assert.equal(list[0].error, '视频下载失败')
+  assert.equal(list[1].id, completed.id)
+  assert.equal(list[1].title, sampleAnalysis.video_meta.title)
+  // 摘要里绝不能带大 JSON 字段
+  for (const item of list) {
+    assert.equal('analysis' in item, false)
+    assert.equal('analysisJson' in item, false)
+    assert.equal('analysis_json' in item, false)
+  }
+
+  const detail = await getAnalysis(env, 'owner-1', completed.id)
+  assert.equal(detail.status, 'completed')
+  assert.deepEqual(detail.analysis, sampleAnalysis)
+  // 别人的 id 读不到
+  assert.equal(await getAnalysis(env, 'owner-2', completed.id), null)
+  assert.equal(await getAnalysis(env, 'owner-1', 'not-exist'), null)
+})
+
+test('store：商品卡 CRUD 与身份隔离', async t => {
+  const { env } = memoryEnv(t)
+  const product = await createProduct(env, 'owner-1', {
+    name: ' 重油污清洁剂 ',
+    audience: '经常做饭的家庭主妇',
+    feature: '生物酶配方',
+    advantage: '免刷洗',
+    benefit: '三分钟去黑垢',
+    evidence: '同屏计时实测',
+    priceAnchor: '99 元三瓶',
+  })
+  assert.equal(product.name, '重油污清洁剂')
+  assert.equal((await listProducts(env, 'owner-1')).length, 1)
+  assert.equal((await listProducts(env, 'owner-2')).length, 0)
+  assert.equal(await getProduct(env, 'owner-2', product.id), null)
+
+  const updated = await updateProduct(env, 'owner-1', product.id, { benefit: '不伤手也不伤锅' })
+  assert.equal(updated.name, '重油污清洁剂')
+  assert.equal(updated.benefit, '不伤手也不伤锅')
+  assert.equal(updated.feature, '生物酶配方')
+
+  // 别人删不掉，自己也改不了空名字
+  assert.equal(await deleteProduct(env, 'owner-2', product.id), false)
+  await assert.rejects(() => updateProduct(env, 'owner-1', product.id, { name: '   ' }), /product_name_required/)
+  assert.equal(await deleteProduct(env, 'owner-1', product.id), true)
+  assert.equal(await getProduct(env, 'owner-1', product.id), null)
+  await assert.rejects(() => createProduct(env, 'owner-1', { name: '' }), /product_name_required/)
+})
+
+test('store：本月用量查询、原子额度递增与并发上限', async t => {
+  const { env } = memoryEnv(t)
+  assert.match(currentMonth(), /^\d{4}-\d{2}$/)
+  assert.equal(await getMonthlyUsage(env, 'owner-1', '2026-12'), 0)
+
+  const first = await consumeAnalysisQuota(env, 'owner-1', 2, '2026-12')
+  assert.deepEqual(first, { allowed: true, used: 1, limit: 2, remaining: 1, month: '2026-12' })
+  const second = await consumeAnalysisQuota(env, 'owner-1', 2, '2026-12')
+  assert.equal(second.allowed, true)
+  assert.equal(second.used, 2)
+  assert.equal(second.remaining, 0)
+
+  const blocked = await consumeAnalysisQuota(env, 'owner-1', 2, '2026-12')
+  assert.equal(blocked.allowed, false)
+  assert.equal(blocked.used, 2)
+  assert.equal(await getMonthlyUsage(env, 'owner-1', '2026-12'), 2)
+
+  // 跨月与跨身份互不影响
+  assert.equal((await consumeAnalysisQuota(env, 'owner-1', 2, '2027-01')).used, 1)
+  assert.equal((await consumeAnalysisQuota(env, 'owner-2', 2, '2026-12')).used, 1)
+  // 0 额度直接拒绝
+  assert.equal((await consumeAnalysisQuota(env, 'owner-1', 0, '2027-02')).allowed, false)
+
+  // 并发突发不能超过上限
+  const burst = await Promise.all(
+    Array.from({ length: 10 }, () => consumeAnalysisQuota(env, 'owner-3', 3, '2026-12')),
+  )
+  assert.equal(burst.filter(item => item.allowed).length, 3)
+  assert.equal(burst.filter(item => !item.allowed).length, 7)
+  assert.equal(await getMonthlyUsage(env, 'owner-3', '2026-12'), 3)
+})

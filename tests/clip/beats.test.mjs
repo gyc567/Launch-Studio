@@ -52,7 +52,7 @@ test('识别不出节拍时返回空（由调用方回退，不假装成功）',
 
 test('爆点曲线的峰值落在真实节拍上', () => {
   const beats = detectBeats(beatCues)
-  const curve = buildBeatCurve(beats, 27.2)
+  const curve = buildBeatCurve(beats, 30)
   assert.ok(curve.values.length > 100, '曲线点数太少')
   assert.ok(curve.max > 1, '曲线没有峰值')
   const peakTimes = curve.peaks.map(p => p.at)
@@ -68,7 +68,7 @@ test('爆点曲线的峰值落在真实节拍上', () => {
 
 test('选段：以节拍为边界，且每段都有可用时长', () => {
   const beats = detectBeats(beatCues)
-  const segments = planBeatSegments(beatCues, beats, { wanted: 2, minSec: 15, durationSec: 27.2 })
+  const segments = planBeatSegments(beatCues, beats, { wanted: 2, minSec: 15, durationSec: 30 })
   assert.ok(segments, '应选出段')
   assert.equal(segments.length, 2)
   const usable = 15 * 0.6
@@ -82,7 +82,7 @@ test('选段：以节拍为边界，且每段都有可用时长', () => {
 
 test('切点必须落在剧情转折上（这是 M4 与通用切段的分界）', () => {
   const beats = detectBeats(beatCues)
-  const segments = planBeatSegments(beatCues, beats, { wanted: 2, minSec: 15, durationSec: 27.2 })
+  const segments = planBeatSegments(beatCues, beats, { wanted: 2, minSec: 15, durationSec: 30 })
   // 第二段必须从「真问题」节拍开始 —— 也就是剪辑点在转折处
   const problem = beats.find(b => b.type === 'real_problem')
   assert.ok(segments, '应选出段')
@@ -92,7 +92,7 @@ test('切点必须落在剧情转折上（这是 M4 与通用切段的分界）'
 
 test('describeBeat 给出人话解释', () => {
   const beats = detectBeats(beatCues)
-  const segments = planBeatSegments(beatCues, beats, { wanted: 2, minSec: 15, durationSec: 27.2 })
+  const segments = planBeatSegments(beatCues, beats, { wanted: 2, minSec: 15, durationSec: 30 })
   const text = describeBeat(segments[1])
   assert.match(text, /爆点：/)
   assert.match(text, /落点|真问题/)
@@ -102,7 +102,7 @@ test('buildClipPlan：中文样片走节拍路径，英文样片回退通用路�
   const cn = buildClipPlan({
     platform: 'douyin',
     cues,
-    durationSec: 27.2,
+    durationSec: 30,
     sourceUrl: 'x',
     sourceName: 'y',
     premise: '一个送餐员在雨夜路口急停。',

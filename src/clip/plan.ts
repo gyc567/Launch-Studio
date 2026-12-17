@@ -325,10 +325,20 @@ export function splitAtBestBoundaries(cues: ClipCue[], wanted: number, minSec: n
   if (!candidates.length) return [cues]
 
   const window = (total / target) * 0.3
+  // 每段最短时长：素材比平台推荐成片还短时（30 秒片切 2 条），minSec 根本不可能满足，
+  // 这时按「均分长度的 70%」兜底 —— 至少不能切出 7 秒的碎片段（对用户毫无价值）。
+  const minSegmentSec = Math.min(minSec, (total / target) * 0.7)
   const chosen: number[] = []
   for (let k = 1; k < target; k++) {
     const ideal = start + (total / target) * k
-    const pool = candidates.filter(c => !chosen.includes(c.index) && Math.abs(c.at - ideal) <= window)
+    const pool = candidates.filter(c => {
+      if (chosen.includes(c.index)) return false
+      if (Math.abs(c.at - ideal) > window) return false
+      // 切点两侧都得够长，否则会切出碎片段
+      if (c.at - start < minSegmentSec) return false
+      if (end - c.at < minSegmentSec) return false
+      return true
+    })
     if (!pool.length) continue
     // 内容分高的优先，同分取离理想位置近的
     pool.sort((a, b) => {

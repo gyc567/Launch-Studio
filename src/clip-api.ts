@@ -231,10 +231,10 @@ export function resolveRenderAgentUrl(env: ClipEnv, requested?: unknown): string
   return url.origin
 }
 
-class AgentUnreachable extends Error {}
+export class AgentUnreachable extends Error {}
 
-/** 调渲染机。连不上就抛 AgentUnreachable —— 绝不当成成功。 */
-async function agentFetch(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+/** 调渲染机。连不上就抛 AgentUnreachable —— 绝不当成成功。（TrendLab 复用） */
+export async function agentFetch(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
   try {
     return await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) })
   } catch (error) {
@@ -355,11 +355,11 @@ function toRenderPlan(plan: ClipPlan, sourceUrl: string) {
 /* 路由                                                                       */
 /* -------------------------------------------------------------------------- */
 
-/** 词表归属用的浏览器身份（与 demo 会话分开 —— 演示口令是共享的，不能当身份用） */
+/** 词表与 TrendLab 共用的浏览器身份（与 demo 会话分开 —— 演示口令是共享的，不能当身份用） */
 const profileCookie = 'clip_profile'
 const profileTtl = 60 * 60 * 24 * 180
 
-async function profileKey(request: Request, env: ClipEnv, url: URL): Promise<{ key: string; setCookie?: string }> {
+export async function profileKey(request: Request, env: ClipEnv, url: URL): Promise<{ key: string; setCookie?: string }> {
   const raw = request.headers.get('cookie')?.split(';').map(value => value.trim())
     .find(value => value.startsWith(profileCookie + '='))?.slice(profileCookie.length + 1)
   if (raw && env.SESSION_SECRET) {

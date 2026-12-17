@@ -5,6 +5,7 @@ export interface CloudflareRateLimitBinding {
 export interface RateLimitD1Statement {
   bind(...params: (string | number | null)[]): RateLimitD1Statement
   first<T>(): Promise<T | null>
+  all<T = unknown>(): Promise<{ results: T[] }>
   run(): Promise<{ meta?: { changes?: number } } | unknown>
 }
 

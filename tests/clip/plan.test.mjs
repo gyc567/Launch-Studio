@@ -9,12 +9,13 @@ import { PLATFORM_PRESETS, getPreset } from '../../src/clip/presets.ts'
 const root = new URL('../../', import.meta.url)
 const sampleVtt = readFileSync(fileURLToPath(new URL('public/sample/captions.vtt', root)), 'utf8')
 
-test('parseVtt 解析出真实中文样片的 12 条字幕', () => {
+test('parseVtt 解析出真实中文样片的 11 条字幕', () => {
   const cues = parseVtt(sampleVtt)
-  assert.equal(cues.length, 12)
+  assert.equal(cues.length, 11)
+  // 实测值（2026-12-16 M7 重装样片后重新 ffprobe/核对）
   assert.ok(Math.abs(cues[0].start - 0.9) < 0.01)
-  assert.ok(Math.abs(cues[0].end - 3.01) < 0.01)
-  assert.ok(Math.abs(cues[11].end - 27.161) < 0.02)
+  assert.ok(Math.abs(cues[0].end - 2.71) < 0.01)
+  assert.ok(Math.abs(cues[10].end - 26.713) < 0.02)
   // 中文台词，且时间轴递增不重叠
   assert.match(cues[0].text, /[\u4e00-\u9fff]/)
   for (let i = 1; i < cues.length; i++) {

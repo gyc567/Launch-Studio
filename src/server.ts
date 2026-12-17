@@ -2,6 +2,7 @@ import handler from '@tanstack/react-start/server-entry'
 import { starter } from './starter-meta'
 import { assets, modes, resultAssets, type Asset, type StudioMode } from './catalog'
 import { clipDictionary, clipDictionarySave, clipJob, clipOutput, clipPlan, clipPresets, clipRender, verifyClipSourceToken } from './clip-api'
+import { handleTrendApi } from './trend-api'
 import { sign, verify } from './session-crypto'
 import { installed } from './features'
 import { generateDemo } from './live-provider'
@@ -186,6 +187,9 @@ async function api(request: Request, env: Env, url: URL): Promise<Response> {
       return clipOutput(request, env, url, signed)
     }
     return json({ error: 'not_found' }, 404)
+  }
+  if (path.startsWith('/api/trend/')) {
+    return handleTrendApi(request, env, url, (req: Request) => signedIn(req, env))
   }
   const asset = path.startsWith('/api/assets/') ? path.slice('/api/assets/'.length) : null
   if (asset && request.method === 'GET' && Object.hasOwn(assets, asset)) {

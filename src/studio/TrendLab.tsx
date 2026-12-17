@@ -1,0 +1,1023 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { translations, type Locale, type Messages } from '../i18n'
+import type { TrendEntitlement, TrendPlan } from '../trend/plans'
+import type { TrendAnalysis, TrendPlotBeat } from '../trend/schema'
+import type { TrendAnalysisSummary, TrendProduct, TrendQuotaResult } from '../trend/store'
+import { Icon } from './ui'
+import { words } from './words'
+
+interface EntitlementResponse {
+  entitlement: TrendEntitlement
+  plans: readonly TrendPlan[]
+  planId: TrendEntitlement['planId']
+  plan: TrendPlan | null
+  canRemix: boolean
+  canRender: boolean
+  monthlyAnalyses: number
+  used: number
+  remaining: number
+  stored: boolean
+  message?: string
+}
+
+interface AnalysisDetail {
+  id: string | null
+  url: string
+  title: string
+  status: 'completed' | 'failed'
+  error?: string | null
+  createdAt?: number
+  analysis: TrendAnalysis | null
+  stored: boolean
+}
+
+interface RemixBeat {
+  role: string
+  time_range: string
+  visual: string
+  voiceover: string
+  product_integration: string
+}
+
+interface RemixScript {
+  title: string
+  logline: string
+  total_duration_sec: number
+  beats: RemixBeat[]
+  closing: {
+    price_anchor: string
+    urgency: string
+    cta: string
+  }
+  compliance_notes: string[]
+}
+
+interface ProductDraft {
+  name: string
+  audience: string
+  feature: string
+  advantage: string
+  benefit: string
+  evidence: string
+  priceAnchor: string
+}
+
+const EMPTY_DRAFT: ProductDraft = {
+  name: '',
+  audience: '',
+  feature: '',
+  advantage: '',
+  benefit: '',
+  evidence: '',
+  priceAnchor: '',
+}
+
+const LOCAL_PRODUCTS_KEY = 'trend-products'
+const HIGH_RISK_PATTERN =
+  /绝对化|极限词|最好|最快|最强|最低|第一|百分百|100%|根治|治愈|包治|无效退款|国家级|顶级|全网最低|guarantee|cure|#1|\bbest\b/i
+
+type BusyKind = 'analyze' | 'product' | 'delete' | 'remix' | null
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function readText(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  return ''
+}
+
+function readTextList(value: unknown): string[] {
+  return Array.isArray(value) ? value.map(readText).filter(Boolean) : []
+}
+
+/** 支持直接粘贴抖音分享口令（自动提取其中的 http/https 链接） */
+export function extractTrendUrl(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const match = /https?:\/\/[^\s，。；、！"'<>）)】\]]+/i.exec(trimmed)
+  const candidate = (match?.[0] ?? trimmed).replace(/[.,;，。；]+$/, '')
+  try {
+    const parsed = new URL(candidate)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null
+  } catch {
+    return null
+  }
+}
+
+function normalizeRemix(raw: unknown): RemixScript {
+  const root = isRecord(raw) && isRecord(raw.remix) ? raw.remix : isRecord(raw) ? raw : {}
+  const closing = isRecord(root.closing) ? root.closing : {}
+  const duration = Number(root.total_duration_sec)
+  const beats = Array.isArray(root.beats) ? root.beats.filter(isRecord) : []
+  return {
+    title: readText(root.title),
+    logline: readText(root.logline),
+    total_duration_sec: Number.isFinite(duration) && duration > 0 ? duration : 0,
+    beats: beats.map(beat => ({
+      role: readText(beat.role),
+      time_range: readText(beat.time_range),
+      visual: readText(beat.visual),
+      voiceover: readText(beat.voiceover),
+      product_integration: readText(beat.product_integration),
+    })),
+    closing: {
+      price_anchor: readText(closing.price_anchor),
+      urgency: readText(closing.urgency),
+      cta: readText(closing.cta),
+    },
+    compliance_notes: readTextList(root.compliance_notes),
+  }
+}
+
+function readLocalProducts(): TrendProduct[] {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_PRODUCTS_KEY)
+    const parsed: unknown = raw ? JSON.parse(raw) : []
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter(isRecord).map(item => ({
+      id: readText(item.id),
+      profileId: 'local',
+      name: readText(item.name),
+      audience: readText(item.audience),
+      feature: readText(item.feature),
+      advantage: readText(item.advantage),
+      benefit: readText(item.benefit),
+      evidence: readText(item.evidence),
+      priceAnchor: readText(item.priceAnchor),
+      createdAt: Number(item.createdAt) || Date.now(),
+    })).filter(item => item.id && item.name)
+  } catch {
+    return []
+  }
+}
+
+function writeLocalProducts(products: TrendProduct[]) {
+  try {
+    window.localStorage.setItem(LOCAL_PRODUCTS_KEY, JSON.stringify(products))
+  } catch { /* Optional local fallback. */ }
+}
+
+function toSeconds(token: string): number {
+  if (token.includes(':')) {
+    const [minutes, seconds] = token.split(':').map(Number)
+    return (minutes || 0) * 60 + (seconds || 0)
+  }
+  return Number(token) || 0
+}
+
+function beatRange(beat: TrendPlotBeat, index: number, total: number): [number, number] {
+  const match = /(\d+(?:\.\d+)?(?::\d+(?:\.\d+)?)?)\s*[-–~—]\s*(\d+(?:\.\d+)?(?::\d+(?:\.\d+)?)?)/.exec(
+    beat.time_range,
+  )
+  if (match) {
+    const start = toSeconds(match[1])
+    const end = toSeconds(match[2])
+    if (end > start) return [start, end]
+  }
+  const step = total / Math.max(1, index + 1)
+  return [index * step, (index + 1) * step]
+}
+
+/**
+ * 情绪曲线 —— 复用一键剪辑爆点曲线的视觉语言，
+ * 用 SVG 折线画出 plot_beats[].intensity 随时间轴的起伏。
+ */
+function TrendEmotionCurve({ beats, duration, label }: {
+  beats: TrendPlotBeat[]
+  duration: number
+  label: string
+}) {
+  if (!beats.length) return null
+  const width = 600
+  const height = 168
+  const pad = { top: 24, right: 18, bottom: 32, left: 28 }
+  const innerW = width - pad.left - pad.right
+  const innerH = height - pad.top - pad.bottom
+  const fallbackTotal = Math.max(duration, beats.length * 5, 1)
+  const ranges = beats.map((beat, index) => beatRange(beat, index, fallbackTotal))
+  const total = Math.max(duration, ...ranges.map(range => range[1]), 1)
+  const x = (sec: number) => pad.left + (Math.min(Math.max(sec, 0), total) / total) * innerW
+  const y = (score: number) => pad.top + (1 - Math.min(Math.max(score, 0), 10) / 10) * innerH
+  const points = beats.map((beat, index) => {
+    const [start, end] = ranges[index]
+    const mid = (start + end) / 2
+    return { x: x(mid), y: y(beat.intensity), beat, start, end }
+  })
+  const polyline = points.map(point => `${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(' ')
+  const baseline = pad.top + innerH
+  const area = `${pad.left},${baseline} ${polyline} ${width - pad.right},${baseline}`
+
+  return <div className="trend-curve">
+    <svg viewBox={`0 0 ${width} ${height}`} className="trend-curve-svg" role="img" aria-label={label}>
+      <title>{label}</title>
+      {[0, 5, 10].map(tick => (
+        <g key={tick}>
+          <line x1={pad.left} y1={y(tick)} x2={width - pad.right} y2={y(tick)}
+            stroke="var(--a7s-hairline)" strokeWidth="1" strokeDasharray={tick === 0 ? undefined : '3 4'} />
+          <text x={pad.left - 8} y={y(tick) + 3.5} textAnchor="end" className="trend-curve-axis">{tick}</text>
+        </g>
+      ))}
+      <polygon points={area} fill="var(--a7s-seal-soft)" />
+      {points.map((point, index) => (
+        <line key={`grid-${point.beat.role}-${point.start}`} x1={x(point.start)} y1={pad.top}
+          x2={x(point.start)} y2={baseline} stroke="var(--a7s-hairline-strong)" strokeWidth="1"
+          strokeDasharray="2 4" opacity={index === 0 ? 0 : 0.8} />
+      ))}
+      <polyline points={polyline} fill="none" stroke="var(--a7s-seal)" strokeWidth="2"
+        strokeLinecap="round" strokeLinejoin="round" />
+      {points.map(point => (
+        <g key={`${point.beat.role}-${point.beat.time_range}`}>
+          <circle cx={point.x} cy={point.y} r="4" fill="var(--a7s-surface)" stroke="var(--a7s-seal)" strokeWidth="2">
+            <title>{`${point.beat.role} (${point.beat.time_range}) · ${point.beat.emotion} · ${point.beat.intensity}/10`}</title>
+          </circle>
+          <text x={point.x} y={point.y - 9} textAnchor="middle" className="trend-curve-score">
+            {point.beat.intensity}
+          </text>
+          <text x={(x(point.start) + x(point.end)) / 2} y={height - 14} textAnchor="middle"
+            className="trend-curve-role">
+            {point.beat.role}
+          </text>
+          <text x={(x(point.start) + x(point.end)) / 2} y={height - 2} textAnchor="middle"
+            className="trend-curve-emotion">
+            {point.beat.emotion}
+          </text>
+        </g>
+      ))}
+    </svg>
+  </div>
+}
+
+function formatRemixText(remix: RemixScript, text: Messages): string {
+  const lines = [
+    remix.title ? `《${remix.title}》` : '',
+    `${text.trendLogline}：${remix.logline}`,
+    remix.total_duration_sec ? `${text.clipDuration}：${remix.total_duration_sec}s` : '',
+    '',
+  ]
+  for (const beat of remix.beats) {
+    lines.push(`【${beat.role}】${beat.time_range}`)
+    if (beat.visual) lines.push(`${text.trendBeatVisual}：${beat.visual}`)
+    if (beat.voiceover) lines.push(`${text.trendBeatCopy}：${beat.voiceover}`)
+    if (beat.product_integration) lines.push(`${text.trendProductIntegration}：${beat.product_integration}`)
+    lines.push('')
+  }
+  lines.push(
+    `【${text.trendRemixClosing}】`,
+    `${text.trendPriceAnchor}：${remix.closing.price_anchor}`,
+    `${text.trendUrgency}：${remix.closing.urgency}`,
+    `${text.trendCta}：${remix.closing.cta}`,
+  )
+  if (remix.compliance_notes.length) {
+    lines.push('', `【${text.trendCompliance}】`, ...remix.compliance_notes.map(note => `- ${note}`))
+  }
+  return lines.filter((line, index) => line !== '' || lines[index - 1] !== '').join('\n').trim()
+}
+
+/**
+ * 爆款拆解 TrendLab（S1）。
+ *
+ * 只做界面与交互：拆解、商品卡存储、二创全部走 /api/trend/*。
+ * 本地渲染机或 D1 未就绪时，后端返回的明确提示原样展示，绝不假装成功。
+ */
+export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }) {
+  const text = translations[locale]
+  const ui = words[locale]
+  const [gate, setGate] = useState<EntitlementResponse | null>(null)
+  const [history, setHistory] = useState<TrendAnalysisSummary[]>([])
+  const [historyStored, setHistoryStored] = useState(true)
+  const [selectedHistoryId, setSelectedHistoryId] = useState('')
+  const [current, setCurrent] = useState<AnalysisDetail | null>(null)
+  const [input, setInput] = useState('')
+  const [products, setProducts] = useState<TrendProduct[]>([])
+  const [productsStored, setProductsStored] = useState(true)
+  const [productId, setProductId] = useState('')
+  const [draft, setDraft] = useState<ProductDraft>(EMPTY_DRAFT)
+  const [showProductForm, setShowProductForm] = useState(false)
+  const [remix, setRemix] = useState<RemixScript | null>(null)
+  const [busy, setBusy] = useState<BusyKind>(null)
+  const [loadingHistoryId, setLoadingHistoryId] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
+  const sessionAnalyses = useRef(new Map<string, AnalysisDetail>())
+  const detailRequest = useRef(0)
+
+  const applyEntitlementError = useCallback((payload: Record<string, unknown> | null) => {
+    if (!payload) return
+    const next = isRecord(payload.entitlement) ? payload.entitlement as unknown as TrendEntitlement : null
+    const usage = isRecord(payload.usage) ? payload.usage as unknown as TrendQuotaResult : null
+    if (next) {
+      setGate(prev => prev ? {
+        ...prev,
+        entitlement: next,
+        plans: next.plans ?? prev.plans,
+        planId: next.planId,
+        plan: next.plan,
+        canRemix: next.canRemix,
+        canRender: next.canRender,
+        monthlyAnalyses: next.monthlyAnalyses,
+      } : prev)
+    }
+    if (usage) {
+      setGate(prev => prev ? {
+        ...prev,
+        used: usage.used,
+        remaining: usage.remaining,
+        monthlyAnalyses: usage.limit,
+      } : prev)
+    }
+  }, [])
+
+  const post = useCallback(async (path: string, payload: Record<string, unknown>) => {
+    const response = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    const data: unknown = await response.json().catch(() => null)
+    const record = isRecord(data) ? data : null
+    if (response.status === 402 || response.status === 403 || response.status === 429) {
+      applyEntitlementError(record)
+    }
+    if (!response.ok || !record) {
+      throw new Error(readText(record?.message) || readText(record?.error) || 'failed')
+    }
+    return record
+  }, [applyEntitlementError])
+
+  const loadGate = useCallback(async () => {
+    const response = await fetch('/api/trend/entitlement')
+    const data: unknown = await response.json().catch(() => null)
+    if (!response.ok || !isRecord(data) || !isRecord(data.entitlement)) {
+      throw new Error(readText(isRecord(data) ? data.message : '') || 'failed')
+    }
+    setGate(data as unknown as EntitlementResponse)
+  }, [])
+
+  const loadHistory = useCallback(async () => {
+    const response = await fetch('/api/trend/analyses')
+    const data: unknown = await response.json().catch(() => null)
+    if (!response.ok || !isRecord(data)) {
+      throw new Error(readText(isRecord(data) ? data.message : '') || 'failed')
+    }
+    const stored = data.stored !== false
+    setHistoryStored(stored)
+    const remote = Array.isArray(data.analyses) ? data.analyses.filter(isRecord).map(item => ({
+      id: readText(item.id),
+      url: readText(item.url),
+      title: readText(item.title),
+      status: item.status === 'failed' ? 'failed' as const : 'completed' as const,
+      error: typeof item.error === 'string' ? item.error : null,
+      createdAt: Number(item.createdAt) || 0,
+    })) : []
+    const sessionItems = [...sessionAnalyses.current.values()].map(item => ({
+      id: item.id ?? '',
+      url: item.url,
+      title: item.title,
+      status: item.status,
+      error: item.error ?? null,
+      createdAt: item.createdAt ?? Date.now(),
+    }))
+    setHistory([...sessionItems, ...remote])
+  }, [])
+
+  const loadProducts = useCallback(async () => {
+    const response = await fetch('/api/trend/products')
+    const data: unknown = await response.json().catch(() => null)
+    if (!response.ok || !isRecord(data)) {
+      throw new Error(readText(isRecord(data) ? data.message : '') || 'failed')
+    }
+    const stored = data.stored !== false
+    setProductsStored(stored)
+    if (!stored) {
+      setProducts(readLocalProducts())
+      return
+    }
+    const list = Array.isArray(data.products) ? data.products.filter(isRecord).map(item => ({
+      id: readText(item.id),
+      profileId: readText(item.profileId),
+      name: readText(item.name),
+      audience: readText(item.audience),
+      feature: readText(item.feature),
+      advantage: readText(item.advantage),
+      benefit: readText(item.benefit),
+      evidence: readText(item.evidence),
+      priceAnchor: readText(item.priceAnchor),
+      createdAt: Number(item.createdAt) || 0,
+    })) : []
+    setProducts(list)
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    Promise.allSettled([loadGate(), loadHistory(), loadProducts()]).then(results => {
+      if (!active) return
+      const rejected = results.find(result => result.status === 'rejected')
+      if (rejected?.status === 'rejected') {
+        const reason: unknown = rejected.reason
+        setError(reason instanceof Error && reason.message !== 'failed' ? reason.message : 'failed')
+      }
+    })
+    return () => { active = false }
+  }, [loadGate, loadHistory, loadProducts])
+
+  async function analyze(event: FormEvent) {
+    event.preventDefault()
+    if (busy || locked) return
+    const url = extractTrendUrl(input)
+    if (!url) {
+      setError('invalidUrl')
+      return
+    }
+    setBusy('analyze')
+    setError(null)
+    setNotice(null)
+    setCopied(false)
+    try {
+      const data = await post('/api/trend/analyze', { url })
+      const analysis = isRecord(data.analysis) ? data.analysis as unknown as TrendAnalysis : null
+      if (!analysis) throw new Error('failed')
+      const detail: AnalysisDetail = {
+        id: typeof data.id === 'string' ? data.id : null,
+        url: readText(data.url) || url,
+        title: readText(data.title) || analysis.video_meta.title || url,
+        status: 'completed',
+        analysis,
+        stored: data.stored === true,
+      }
+      setCurrent(detail)
+      setRemix(null)
+      if (isRecord(data.usage)) {
+        const usage = data.usage as unknown as TrendQuotaResult
+        setGate(prev => prev ? {
+          ...prev,
+          used: usage.used,
+          remaining: usage.remaining,
+          monthlyAnalyses: usage.limit,
+        } : prev)
+      }
+      if (!detail.stored || !detail.id) {
+        const sessionId = `session-${Date.now()}`
+        const localDetail = { ...detail, id: sessionId }
+        sessionAnalyses.current.set(sessionId, localDetail)
+        setCurrent(localDetail)
+        setSelectedHistoryId(sessionId)
+        setHistory(prev => [{
+          id: sessionId,
+          url: localDetail.url,
+          title: localDetail.title,
+          status: 'completed',
+          error: null,
+          createdAt: Date.now(),
+        }, ...prev])
+        setNotice(readText(data.message) || null)
+      } else {
+        setSelectedHistoryId(detail.id)
+        await loadHistory()
+      }
+    } catch (failure) {
+      setError(failure instanceof Error && failure.message !== 'failed' ? failure.message : 'failed')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function chooseHistory(id: string) {
+    setSelectedHistoryId(id)
+    setError(null)
+    setNotice(null)
+    setCopied(false)
+    setRemix(null)
+    if (!id) {
+      setCurrent(null)
+      return
+    }
+    const local = sessionAnalyses.current.get(id)
+    if (local) {
+      detailRequest.current++
+      setCurrent(local)
+      return
+    }
+    const requestId = ++detailRequest.current
+    setLoadingHistoryId(id)
+    try {
+      const response = await fetch(`/api/trend/analyses/${encodeURIComponent(id)}`)
+      const data: unknown = await response.json().catch(() => null)
+      if (requestId !== detailRequest.current) return
+      if (!response.ok || !isRecord(data)) {
+        throw new Error(readText(isRecord(data) ? data.message : '') || 'failed')
+      }
+      const status = data.status === 'failed' ? 'failed' : 'completed'
+      setCurrent({
+        id,
+        url: readText(data.url),
+        title: readText(data.title),
+        status,
+        error: typeof data.error === 'string' ? data.error : null,
+        createdAt: Number(data.createdAt) || 0,
+        analysis: status === 'completed' && isRecord(data.analysis)
+          ? data.analysis as unknown as TrendAnalysis
+          : null,
+        stored: true,
+      })
+    } catch (failure) {
+      if (requestId !== detailRequest.current) return
+      setCurrent(null)
+      setError(failure instanceof Error && failure.message !== 'failed' ? failure.message : 'failed')
+    } finally {
+      if (requestId === detailRequest.current) setLoadingHistoryId(null)
+    }
+  }
+
+  async function saveProduct(event: FormEvent) {
+    event.preventDefault()
+    if (busy || locked) return
+    if (!draft.name.trim()) {
+      setError('nameRequired')
+      return
+    }
+    setBusy('product')
+    setError(null)
+    setNotice(null)
+    try {
+      const response = await fetch('/api/trend/products', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(draft),
+      })
+      const data: unknown = await response.json().catch(() => null)
+      const record = isRecord(data) ? data : null
+      if (response.status === 402) applyEntitlementError(record)
+      if (response.ok && record?.stored !== false && isRecord(record?.product)) {
+        const saved = record.product as unknown as TrendProduct
+        setProducts(prev => [saved, ...prev.filter(item => item.id !== saved.id)])
+        setProductsStored(true)
+        setProductId(saved.id)
+        setNotice('productSaved')
+      } else if (record?.reason === 'd1_not_configured' || record?.stored === false) {
+        // 诚实降级：D1 未配置时退回浏览器本地保存，并明确提示
+        const local: TrendProduct = {
+          id: `local-${Date.now()}`,
+          profileId: 'local',
+          ...draft,
+          name: draft.name.trim(),
+          createdAt: Date.now(),
+        }
+        const next = [local, ...products]
+        setProducts(next)
+        writeLocalProducts(next)
+        setProductsStored(false)
+        setProductId(local.id)
+        setNotice(readText(record?.message) || text.trendProductLocal)
+      } else {
+        throw new Error(readText(record?.message) || 'failed')
+      }
+      setDraft(EMPTY_DRAFT)
+      setShowProductForm(false)
+    } catch (failure) {
+      setError(failure instanceof Error && failure.message !== 'failed' ? failure.message : 'failed')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function deleteProduct() {
+    const target = products.find(item => item.id === productId)
+    if (!target || busy || locked) return
+    setBusy('delete')
+    setError(null)
+    setNotice(null)
+    try {
+      if (productsStored) {
+        const response = await fetch(`/api/trend/products/${encodeURIComponent(target.id)}`, {
+          method: 'DELETE',
+        })
+        const data: unknown = await response.json().catch(() => null)
+        if (!response.ok) {
+          throw new Error(readText(isRecord(data) ? data.message : '') || 'failed')
+        }
+      } else {
+        writeLocalProducts(products.filter(item => item.id !== target.id))
+      }
+      setProducts(prev => prev.filter(item => item.id !== target.id))
+      setProductId('')
+    } catch (failure) {
+      setError(failure instanceof Error && failure.message !== 'failed' ? failure.message : 'failed')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function startRemix() {
+    if (busy || locked || !gate?.canRemix || !current?.id || !current.analysis || !productId) return
+    setBusy('remix')
+    setError(null)
+    setNotice(null)
+    setCopied(false)
+    try {
+      const data = await post('/api/trend/remix', { analysisId: current.id, productId })
+      setRemix(normalizeRemix(data))
+    } catch (failure) {
+      setError(failure instanceof Error && failure.message !== 'failed' ? failure.message : 'failed')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function copyRemix() {
+    if (!remix) return
+    try {
+      await navigator.clipboard.writeText(formatRemixText(remix, text))
+      setCopied(true)
+    } catch {
+      setError('failed')
+    }
+  }
+
+  function updateDraft(field: keyof ProductDraft, value: string) {
+    setDraft(prev => ({ ...prev, [field]: value }))
+  }
+
+  const errorMessage = error === 'invalidUrl'
+    ? text.trendInvalidUrl
+    : error === 'nameRequired'
+      ? text.trendProductNameRequired
+      : error === 'failed'
+        ? text.trendFailed
+        : error
+  const noticeMessage = notice === 'productSaved' ? text.trendProductSaved : notice
+  const analysis = current?.status === 'completed' ? current.analysis : null
+  const allowed = gate?.entitlement.allowed ?? false
+  const plans = gate?.plans ?? gate?.entitlement.plans ?? []
+  const busyAny = busy !== null || locked
+
+  return <div className="trend-panel">
+    <section className="trend-status" aria-label={text.trendPlan}>
+      <div className="trend-status-main">
+        <span className="trend-card-label">{text.trendPlan}</span>
+        <strong>{gate ? gate.plan?.name ?? text.trendNoPlan : ui.loading}</strong>
+        {gate?.entitlement.reason === 'demo' && <span className="trend-tag trend-tag-accent">Demo</span>}
+      </div>
+      <div className="trend-status-metrics">
+        <div className="trend-status-metric">
+          <span className="trend-card-label">{text.trendUsage}</span>
+          <strong>{gate ? `${gate.used} / ${gate.monthlyAnalyses}` : '—'} <small>{text.trendQuotaUnit}</small></strong>
+        </div>
+        <div className="trend-status-metric">
+          <span className="trend-card-label">{text.trendRemaining}</span>
+          <strong>{gate ? gate.remaining : '—'} <small>{text.trendQuotaUnit}</small></strong>
+        </div>
+      </div>
+      {gate && !gate.canRemix && <p className="trend-upgrade">{text.trendUpgradeRemix}</p>}
+      {gate?.message && <p className="trend-hint">{gate.message}</p>}
+    </section>
+
+    {gate && !allowed ? <section className="clip-subscribe">
+      <h2>{text.clipSubscribe}</h2>
+      <p className="clip-note">{gate.entitlement.message}</p>
+      <div className="trend-plans">
+        {plans.map(plan => <div key={plan.id} className="trend-card">
+          <h3>{plan.name}</h3>
+          <p className="clip-price">{plan.price} {text.clipPriceUnit}</p>
+          <ul>{plan.features.map(feature => <li key={feature}>{feature}</li>)}</ul>
+        </div>)}
+      </div>
+      <p className="clip-note">{text.clipSubscribeNote}</p>
+    </section> : <>
+      <section className="trend-section" aria-labelledby="trend-feed-title">
+        <div className="panel-heading">
+          <h2 id="trend-feed-title">{text.trend}</h2>
+          {loadingHistoryId && <span role="status"><small>{ui.loading}</small></span>}
+        </div>
+        <form className="trend-form" onSubmit={analyze}>
+          <label className="clip-label" htmlFor="trend-url">{text.trendLinkLabel}</label>
+          <div className="trend-feed-row">
+            <input id="trend-url" type="text" className="trend-input" value={input}
+              disabled={busyAny || Boolean(gate && !allowed)}
+              placeholder={text.trendLinkPlaceholder}
+              onChange={event => setInput(event.target.value)} />
+            <button type="submit" className="primary" aria-busy={busy === 'analyze'}
+              disabled={busyAny || !input.trim() || Boolean(gate && !allowed)}>
+              {busy === 'analyze' ? text.trendAnalyzeBusy : text.trendAnalyzeButton}<Icon name="send" />
+            </button>
+          </div>
+          <p className="trend-hint">{text.trendAnalyzeHint}</p>
+        </form>
+        <div className="trend-history">
+          <label className="clip-label" htmlFor="trend-history-select">{text.trendHistory}</label>
+          <select id="trend-history-select" className="trend-select" value={selectedHistoryId}
+            disabled={busyAny || (!history.length && !selectedHistoryId)}
+            onChange={event => chooseHistory(event.target.value)}>
+            <option value="">
+              {history.length ? text.trendHistoryPlaceholder : text.trendHistoryEmpty}
+            </option>
+            {history.map(item => <option key={item.id} value={item.id}>
+              [{item.status === 'failed' ? text.trendStatusFailed : text.trendStatusCompleted}] {item.title || item.url}
+            </option>)}
+          </select>
+          {!historyStored && <p className="trend-hint">{text.clipDictionaryLocal}</p>}
+        </div>
+      </section>
+
+      <section className="trend-section" aria-labelledby="trend-products-title">
+        <div className="panel-heading">
+          <h2 id="trend-products-title">{text.trendProducts}</h2>
+          <button type="button" className="text-button" aria-expanded={showProductForm}
+            disabled={busyAny || Boolean(gate && !allowed)}
+            onClick={() => setShowProductForm(value => !value)}>
+            {showProductForm ? text.trendProductHide : text.trendProductNew}
+          </button>
+        </div>
+        {showProductForm && <form className="trend-form trend-product-form" onSubmit={saveProduct}>
+          <div className="trend-grid-2">
+            <div>
+              <label className="clip-label" htmlFor="trend-p-name">{text.trendProductName} *</label>
+              <input id="trend-p-name" className="trend-input" value={draft.name} maxLength={100}
+                disabled={busyAny} onChange={event => updateDraft('name', event.target.value)} />
+            </div>
+            <div>
+              <label className="clip-label" htmlFor="trend-p-audience">{text.trendProductAudience}</label>
+              <input id="trend-p-audience" className="trend-input" value={draft.audience} maxLength={500}
+                disabled={busyAny} onChange={event => updateDraft('audience', event.target.value)} />
+            </div>
+            <div>
+              <label className="clip-label" htmlFor="trend-p-feature">{text.trendProductFeature}</label>
+              <textarea id="trend-p-feature" className="trend-textarea" rows={2} maxLength={1000}
+                value={draft.feature} disabled={busyAny}
+                onChange={event => updateDraft('feature', event.target.value)} />
+            </div>
+            <div>
+              <label className="clip-label" htmlFor="trend-p-advantage">{text.trendProductAdvantage}</label>
+              <textarea id="trend-p-advantage" className="trend-textarea" rows={2} maxLength={1000}
+                value={draft.advantage} disabled={busyAny}
+                onChange={event => updateDraft('advantage', event.target.value)} />
+            </div>
+            <div>
+              <label className="clip-label" htmlFor="trend-p-benefit">{text.trendProductBenefit}</label>
+              <textarea id="trend-p-benefit" className="trend-textarea" rows={2} maxLength={1000}
+                value={draft.benefit} disabled={busyAny}
+                onChange={event => updateDraft('benefit', event.target.value)} />
+            </div>
+            <div>
+              <label className="clip-label" htmlFor="trend-p-evidence">{text.trendProductEvidence}</label>
+              <textarea id="trend-p-evidence" className="trend-textarea" rows={2} maxLength={1000}
+                value={draft.evidence} disabled={busyAny}
+                onChange={event => updateDraft('evidence', event.target.value)} />
+            </div>
+          </div>
+          <div>
+            <label className="clip-label" htmlFor="trend-p-price">{text.trendProductPriceAnchor}</label>
+            <input id="trend-p-price" className="trend-input" value={draft.priceAnchor} maxLength={500}
+              disabled={busyAny} onChange={event => updateDraft('priceAnchor', event.target.value)} />
+          </div>
+          <div className="trend-actions">
+            <button type="submit" className="primary" disabled={busyAny} aria-busy={busy === 'product'}>
+              {busy === 'product' ? text.trendProductSaving : text.trendProductSave}<Icon name="tick" />
+            </button>
+          </div>
+        </form>}
+
+        <div className="trend-remix-bar">
+          <div className="trend-remix-picker">
+            <label className="clip-label" htmlFor="trend-product-select">{text.trendProductSelect}</label>
+            <div className="trend-feed-row">
+              <select id="trend-product-select" className="trend-select" value={productId}
+                disabled={busyAny || !products.length}
+                onChange={event => { setProductId(event.target.value); setCopied(false) }}>
+                <option value="">{products.length ? text.trendProductSelect : text.trendProductEmpty}</option>
+                {products.map(product => <option key={product.id} value={product.id}>{product.name}</option>)}
+              </select>
+              {productId && <button type="button" className="text-button" disabled={busyAny}
+                aria-busy={busy === 'delete'} onClick={deleteProduct}>{text.trendProductDelete}</button>}
+            </div>
+          </div>
+          <div className="trend-remix-action">
+            <button type="button" className="primary" disabled={busyAny || !allowed || !gate?.canRemix
+              || !analysis || !current?.id || !productId}
+              aria-busy={busy === 'remix'} onClick={startRemix}>
+              {busy === 'remix' ? text.trendRemixBusy : text.trendRemixButton}<Icon name="video" />
+            </button>
+            {gate && !gate.canRemix && <p className="trend-hint">{text.trendUpgradeRemix}</p>}
+            {gate?.canRemix && (!analysis || !productId) && <p className="trend-hint">{text.trendRemixNeedAnalysis}</p>}
+          </div>
+        </div>
+      </section>
+    </>}
+
+    {errorMessage && <p role="alert" className="error">{errorMessage}</p>}
+    {noticeMessage && <p role="status" className="trend-notice">{noticeMessage}</p>}
+
+    {busy === 'analyze' && <p role="status" className="trend-hint">{text.trendAnalyzeHint}</p>}
+
+    {current?.status === 'failed' && <section className="clip-warnings">
+      <h2>{text.trendStatusFailed}</h2>
+      <p>{current.error || text.trendFailed}</p>
+    </section>}
+
+    {analysis && <section className="trend-section" aria-labelledby="trend-report-title">
+      <div className="panel-heading">
+        <h2 id="trend-report-title">{text.trendReport}</h2>
+        {current && !current.stored && <span className="trend-tag trend-tag-warn">{text.trendProductLocal}</span>}
+      </div>
+      <div className="trend-meta">
+        <h3>{current?.title || analysis.video_meta.title || current?.url}</h3>
+        <p className="trend-hint">
+          {[analysis.video_meta.platform, analysis.video_meta.category,
+            analysis.video_meta.duration_sec ? `${analysis.video_meta.duration_sec}s` : '']
+            .filter(Boolean).join(' · ')}
+        </p>
+        {current?.url && <a className="text-button trend-source-link" href={current.url}
+          target="_blank" rel="noreferrer">{text.trendOpenSource}<Icon name="open" /></a>}
+      </div>
+
+      <div className="trend-card trend-hook">
+        <div className="panel-heading">
+          <h3>{text.trendHook3s}</h3>
+          <span className="trend-hint">{analysis.hook_3s.time_range}</span>
+        </div>
+        <div className="trend-grid-2">
+          <div>
+            <span className="trend-card-label">{text.trendHookCopy}</span>
+            <p>{analysis.hook_3s.copy_hook || '—'}</p>
+          </div>
+          <div>
+            <span className="trend-card-label">{text.trendHookVisual}</span>
+            <p>{analysis.hook_3s.visual_hook || '—'}</p>
+          </div>
+        </div>
+        <div className="trend-hook-badges">
+          {analysis.hook_3s.hook_type && <span className="trend-tag trend-tag-accent">
+            {text.trendHookType} · {analysis.hook_3s.hook_type}
+          </span>}
+          <span className="trend-tag">
+            {text.trendHookScore} · {analysis.hook_3s.strength_score.toFixed(1)} / 10
+          </span>
+        </div>
+      </div>
+
+      <div className="panel-heading">
+        <h3>{text.trendEmotionCurve}</h3>
+        <span className="trend-hint">{text.trendBeatIntensity} 0–10</span>
+      </div>
+      <TrendEmotionCurve beats={analysis.plot_beats} duration={analysis.video_meta.duration_sec}
+        label={text.trendEmotionCurve} />
+
+      <div className="panel-heading">
+        <h3>{text.trendBeats}</h3>
+      </div>
+      <div className="trend-table-wrap">
+        <table className="trend-table">
+          <thead>
+            <tr>
+              <th>{text.trendBeatRole}</th>
+              <th>{text.trendBeatTime}</th>
+              <th>{text.trendBeatEmotion}</th>
+              <th>{text.trendBeatIntensity}</th>
+              <th>{text.trendBeatCopy}</th>
+              <th>{text.trendBeatVisual}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {analysis.plot_beats.map(beat => <tr key={`${beat.role}-${beat.time_range}`}>
+              <td><strong>{beat.role}</strong></td>
+              <td className="trend-nowrap">{beat.time_range}</td>
+              <td><span className="trend-tag">{beat.emotion || '—'}</span></td>
+              <td className="trend-nowrap">{beat.intensity}/10</td>
+              <td>{beat.copy}</td>
+              <td>{beat.visual || '—'}</td>
+            </tr>)}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="panel-heading">
+        <h3>{text.trendFabe}</h3>
+        <div className="trend-hook-badges">
+          <span className={`trend-tag ${analysis.product_pitch.is_cause_of_twist ? 'trend-tag-accent' : ''}`}>
+            {analysis.product_pitch.is_cause_of_twist ? text.trendFabeTwistCause : text.trendFabeNotTwistCause}
+          </span>
+          <span className="trend-tag">
+            {text.trendFirstAppear} · {analysis.product_pitch.first_appear_sec}s
+          </span>
+        </div>
+      </div>
+      <div className="trend-grid-4">
+        {(['F', 'A', 'B', 'E'] as const).map(key => {
+          const label = key === 'F' ? text.trendProductFeature : key === 'A' ? text.trendProductAdvantage
+            : key === 'B' ? text.trendProductBenefit : text.trendProductEvidence
+          return <div key={key} className="trend-card">
+            <span className="trend-card-label">{label}</span>
+            <p>{analysis.product_pitch.fabe[key] || '—'}</p>
+          </div>
+        })}
+      </div>
+
+      <div className="panel-heading">
+        <h3>{text.trendClosing}</h3>
+      </div>
+      <div className="trend-grid-3">
+        <div className="trend-card">
+          <span className="trend-card-label">{text.trendPriceAnchor}</span>
+          <p>{analysis.closing_copy.price_anchor || '—'}</p>
+        </div>
+        <div className="trend-card">
+          <span className="trend-card-label">{text.trendUrgency}</span>
+          <p>{analysis.closing_copy.urgency || '—'}</p>
+        </div>
+        <div className="trend-card">
+          <span className="trend-card-label">{text.trendCta}</span>
+          <p>{analysis.closing_copy.cta || '—'}</p>
+        </div>
+      </div>
+      <div className="trend-compliance">
+        <span className="trend-card-label">{text.trendCompliance}</span>
+        {analysis.closing_copy.compliance_risks.length ? <ul>
+          {analysis.closing_copy.compliance_risks.map(risk => {
+            const high = HIGH_RISK_PATTERN.test(risk)
+            return <li key={risk}>
+              <span className={`trend-tag ${high ? 'trend-tag-danger' : 'trend-tag-warn'}`}>
+                {high ? text.trendRiskHigh : text.trendRiskMedium}
+              </span>
+              <span>{risk}</span>
+            </li>
+          })}
+        </ul> : <p className="trend-hint">{text.trendComplianceNone}</p>}
+      </div>
+
+      {analysis.remix_brief && <div className="trend-brief">
+        <span className="trend-card-label">{text.trendRemixBrief}</span>
+        <p>{analysis.remix_brief}</p>
+      </div>}
+    </section>}
+
+    {!analysis && !current && !busy && <p className="clip-empty">{text.trendEmpty}</p>}
+
+    {remix && <section className="trend-section" aria-labelledby="trend-remix-title">
+      <div className="panel-heading">
+        <h2 id="trend-remix-title">{text.trendRemixResult}</h2>
+        <button type="button" className="primary" onClick={copyRemix}>
+          {text.trendCopyRemix}<Icon name="copy" />
+        </button>
+      </div>
+      <p role="status" className="copy-state">{copied ? text.copied : null}</p>
+      <div className="trend-meta">
+        <h3>{remix.title || '—'}</h3>
+        <p>{remix.logline}</p>
+        {remix.total_duration_sec > 0 && <p className="trend-hint">{text.clipDuration} · {remix.total_duration_sec}s</p>}
+      </div>
+      <div className="panel-heading">
+        <h3>{text.trendRemixBeats}</h3>
+      </div>
+      <ol className="trend-remix-beats">
+        {remix.beats.map(beat => <li key={`${beat.role}-${beat.time_range}`} className="trend-card">
+          <div className="panel-heading">
+            <strong>{beat.role}</strong>
+            <span className="trend-time">{beat.time_range}</span>
+          </div>
+          <div className="trend-grid-2">
+            <div>
+              <span className="trend-card-label">{text.trendBeatVisual}</span>
+              <p>{beat.visual || '—'}</p>
+            </div>
+            <div>
+              <span className="trend-card-label">{text.trendBeatCopy}</span>
+              <p>{beat.voiceover || '—'}</p>
+            </div>
+          </div>
+          {beat.product_integration && <p className="trend-integration">
+            <span className="trend-card-label">{text.trendProductIntegration}</span>
+            <span>{beat.product_integration}</span>
+          </p>}
+        </li>)}
+      </ol>
+      <div className="panel-heading">
+        <h3>{text.trendRemixClosing}</h3>
+      </div>
+      <div className="trend-grid-3">
+        <div className="trend-card">
+          <span className="trend-card-label">{text.trendPriceAnchor}</span>
+          <p>{remix.closing.price_anchor || '—'}</p>
+        </div>
+        <div className="trend-card">
+          <span className="trend-card-label">{text.trendUrgency}</span>
+          <p>{remix.closing.urgency || '—'}</p>
+        </div>
+        <div className="trend-card">
+          <span className="trend-card-label">{text.trendCta}</span>
+          <p>{remix.closing.cta || '—'}</p>
+        </div>
+      </div>
+      {remix.compliance_notes.length > 0 && <div className="trend-compliance">
+        <span className="trend-card-label">{text.trendCompliance}</span>
+        <ul>
+          {remix.compliance_notes.map(note => <li key={note}>
+            <span className="trend-tag trend-tag-warn">{text.trendRiskMedium}</span>
+            <span>{note}</span>
+          </li>)}
+        </ul>
+      </div>}
+    </section>}
+  </div>
+}

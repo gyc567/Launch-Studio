@@ -85,7 +85,7 @@ test('计划器带上题材与自定义词，并把实际用的词表如实返�
   const plan = buildClipPlan({
     platform: 'douyin',
     cues,
-    durationSec: 27.2,
+    durationSec: 30,
     sourceUrl: 'x',
     sourceName: 'y',
     premise: '一个送餐员在雨夜路口急停。',

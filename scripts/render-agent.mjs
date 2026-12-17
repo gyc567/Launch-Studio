@@ -2,10 +2,12 @@
 /**
  * Local render agent — the "渲染机" side of docs/clip-render-contract.md.
  *
- *   GET  /health              -> { ok, ffmpeg, ffmpegPath, version }
+ *   GET  /health              -> { ok, ffmpeg, ffmpegPath, version, trend }
  *   POST /render              -> RenderPlan in, job result out (synchronous)
  *   GET  /jobs/:jobId         -> the same job result (for polling)
  *   GET  /outputs/<rel path>  -> the rendered artefact (binary)
+ *   POST /analyze             -> { url } -> { ok, analysis } (viral video teardown)
+ *   POST /remix               -> { analysis, product } -> { ok, remix } (remix script)
  *
  * Node built-ins only, no npm dependencies.  The machine has no libass and no
  * drawtext, so every piece of text is rasterised by scripts/render_worker.py
@@ -19,6 +21,8 @@
  *   FFMPEG_PATH / FFPROBE_PATH  override the binaries
  *   RENDER_PYTHON               python interpreter (default python3)
  *   ALLOW_REMOTE_SOURCE=true    allow non-local source urls
+ *   OLLAMA_BASE_URL             Ollama endpoint for /analyze & /remix (default http://127.0.0.1:11434)
+ *   TREND_WORK_ROOT             temp dir root for media extraction (default os tmpdir)
  */
 
 import http from 'node:http';
@@ -30,6 +34,7 @@ import zlib from 'node:zlib';
 import dns from 'node:dns/promises';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { analyzeVideo, remixScript } from './trend-pipeline.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(HERE, '..');
@@ -45,6 +50,12 @@ const RENDER_TIMEOUT_MS = Number(process.env.RENDER_TIMEOUT_MS || 10 * 60 * 1000
 const MAX_CONCURRENCY = Math.max(1, Number(process.env.RENDER_MAX_CONCURRENCY || 2));
 const PYTHON = process.env.RENDER_PYTHON || 'python3';
 const ALLOW_REMOTE_SOURCE = process.env.ALLOW_REMOTE_SOURCE === 'true';
+const OLLAMA_URL = process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434';
+const TREND_WORK_ROOT = process.env.TREND_WORK_ROOT || undefined;
+const TREND_HEALTH = {
+  ollama: OLLAMA_URL,
+  mediaScript: 'scripts/trend_media.py',
+};
 
 const JOB_ID_RE = /^[A-Za-z0-9_-]+$/;
 const PLATFORMS = new Set(['douyin', 'wechat_channels']);
@@ -1553,7 +1564,12 @@ async function readBody(req, limit = 4 * 1024 * 1024) {
 
 async function handleHealth(res) {
   if (!FFMPEG) {
-    sendJson(res, 200, { ok: false, error: 'ffmpeg_not_found', version: AGENT_VERSION });
+    sendJson(res, 200, {
+      ok: false,
+      error: 'ffmpeg_not_found',
+      version: AGENT_VERSION,
+      trend: TREND_HEALTH,
+    });
     return;
   }
   const probe = await runProcess(FFMPEG, ['-version'], { timeoutMs: 10000 });
@@ -1566,6 +1582,7 @@ async function handleHealth(res) {
     ffmpeg: version || 'unknown',
     ffmpegPath: FFMPEG,
     version: AGENT_VERSION,
+    trend: TREND_HEALTH,
   });
 }
 
@@ -1602,6 +1619,62 @@ async function handleRender(req, res) {
   }
   rememberJob(jobId, result);
   sendJson(res, result.status === 'succeeded' ? 200 : 500, result);
+}
+
+async function handleAnalyze(req, res) {
+  let raw;
+  try {
+    raw = JSON.parse(await readBody(req));
+  } catch (error) {
+    sendJson(res, 400, { ok: false, error: `invalid_json: ${error.message}` });
+    return;
+  }
+  const input = typeof raw?.url === 'string' ? raw.url.trim() : '';
+  if (!input) {
+    sendJson(res, 400, { ok: false, error: 'url_required: 请提供非空视频 URL 或本地路径' });
+    return;
+  }
+  try {
+    const analysis = await analyzeVideo(
+      { input, workRoot: TREND_WORK_ROOT },
+      { logger: (message) => process.stderr.write(`[trend] ${message}\n`) },
+    );
+    sendJson(res, 200, { ok: true, analysis });
+  } catch (error) {
+    sendJson(res, 500, { ok: false, error: error?.message || 'analyze_failed' });
+  }
+}
+
+async function handleRemix(req, res) {
+  let raw;
+  try {
+    raw = JSON.parse(await readBody(req));
+  } catch (error) {
+    sendJson(res, 400, { ok: false, error: `invalid_json: ${error.message}` });
+    return;
+  }
+  if (
+    !raw ||
+    typeof raw !== 'object' ||
+    !raw.analysis ||
+    typeof raw.analysis !== 'object' ||
+    Array.isArray(raw.analysis) ||
+    !raw.product ||
+    typeof raw.product !== 'object' ||
+    Array.isArray(raw.product)
+  ) {
+    sendJson(res, 400, { ok: false, error: 'analysis_and_product_required: 请提供 analysis 与 product 对象' });
+    return;
+  }
+  try {
+    const remix = await remixScript(
+      { analysis: raw.analysis, product: raw.product },
+      { logger: (message) => process.stderr.write(`[trend] ${message}\n`) },
+    );
+    sendJson(res, 200, { ok: true, remix });
+  } catch (error) {
+    sendJson(res, 500, { ok: false, error: error?.message || 'remix_failed' });
+  }
 }
 
 function handleJob(res, jobId) {
@@ -1669,6 +1742,14 @@ const server = http.createServer(async (req, res) => {
       await handleRender(req, res);
       return;
     }
+    if (req.method === 'POST' && pathname === '/analyze') {
+      await handleAnalyze(req, res);
+      return;
+    }
+    if (req.method === 'POST' && pathname === '/remix') {
+      await handleRemix(req, res);
+      return;
+    }
     if (req.method === 'GET' && pathname.startsWith('/jobs/')) {
       handleJob(res, decodeURIComponent(pathname.slice('/jobs/'.length)));
       return;
@@ -1682,7 +1763,14 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         agent: 'clip-render-agent',
         version: AGENT_VERSION,
-        endpoints: ['GET /health', 'POST /render', 'GET /jobs/:jobId', 'GET /outputs/:path'],
+        endpoints: [
+          'GET /health',
+          'POST /render',
+          'GET /jobs/:jobId',
+          'GET /outputs/:path',
+          'POST /analyze',
+          'POST /remix',
+        ],
         outputRoot: OUTPUT_ROOT,
       });
       return;

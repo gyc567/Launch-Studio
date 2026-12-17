@@ -334,7 +334,7 @@ export function planBeatSegments(
 
   // 合并后段数不够（想切两条却只合成一条）→ 在节拍最多的那段内部再切一刀
   if (groups.length < wanted) {
-    const split = splitRichestGroup(groups, beats, cues, wanted)
+    const split = splitRichestGroup(groups, beats, cues, wanted, usableMin)
     if (split) groups = split
   }
 
@@ -388,17 +388,29 @@ function splitRichestGroup(
   beats: Beat[],
   cues: BeatCue[],
   wanted: number,
+  minSec = 0,
 ): BeatSegment[] | null {
   let target: BeatSegment | null = null
   for (const seg of groups) {
     if (!target || seg.beats.length > target.beats.length) target = seg
   }
   if (!target || target.beats.length < 2) return null
-  const inner = [...target.beats].sort((a, b) => b.weight - a.weight)[0]
-  const boundary = cues.find(c => c.index === inner.cueIndex)
-  if (!boundary) return null
-  const cut = boundary.start
-  if (cut - target.start < 1 || target.end - cut < 1) return null
+  // 切点仍然必须落在**剧情节拍**上（这是 M4 的价值），但不能只挑权重最高的那个：
+  // 权重最高的节拍常常紧挨片尾（落点/催更），在那里切一刀必然切出几秒的碎片段。
+  // 所以按权重从高到低遍历候选节拍，取**第一个切得均衡的**——
+  // 两段都不短于「均分长度的 60%」。
+  const evenSec = (target.duration / 2) * 0.6
+  const floor = Math.max(1, minSec > 0 ? Math.min(minSec, evenSec) : evenSec)
+  let cut: number | null = null
+  for (const inner of [...target.beats].sort((a, b) => b.weight - a.weight)) {
+    const boundary = cues.find(c => c.index === inner.cueIndex)
+    if (!boundary) continue
+    const at = boundary.start
+    if (at - target.start < floor || target.end - at < floor) continue
+    cut = at
+    break
+  }
+  if (cut === null) return null
 
   const left: BeatSegment = {
     ...target,
@@ -439,10 +451,14 @@ function expandSegment(
   const roomBefore = out.start - prevEnd
   const roomAfter = nextStart - out.end
   const need = minSec - out.duration
-  if (roomBefore >= roomAfter) {
+  // 优先往后扩：往后扩不会与前一段重叠，往前扩会。
+  // 往后扩到成片末尾 —— 片尾那几秒是画面不是字幕，留着不用等于白扔时长。
+  if (roomAfter >= need) {
+    // 尽量往后扩满（受 nextStart 约束）：片尾那几秒是画面不是字幕，
+    // 留着不用等于白扔一段能做内容的时长。
+    out.end = Math.min(nextStart, out.end + Math.max(need, roomAfter))
+  } else if (roomBefore >= need) {
     out.start = Math.max(prevEnd, out.start - need)
-  } else {
-    out.end = Math.min(nextStart, out.end + need)
   }
   out.duration = Number((out.end - out.start).toFixed(3))
   return out
