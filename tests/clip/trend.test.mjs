@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { parseTrendAnalysis } from '../../src/trend/schema.ts'
 import { TREND_PLANS, trendEntitlement, trendPlanIdFromSku } from '../../src/trend/plans.ts'
+import { normalizeSourceText, splitTrendSourceText } from '../../src/trend/source-text.ts'
 import {
   addAccount,
   consumeAnalysisQuota,
@@ -589,4 +590,59 @@ test('store(S2)：种子账号 CRUD、同身份去重、跨身份隔离与同步
   assert.equal(await deleteAccount(env, 'owner-2', replaced[0].id), false)
   assert.equal(await deleteAccount(env, 'owner-1', replaced[0].id), true)
   assert.equal(await getAccount(env, 'owner-1', replaced[0].id), null)
+})
+
+/* -------------------------------------------------------------------------- */
+/* 分享文案原文（sourceText）                                                 */
+/* -------------------------------------------------------------------------- */
+
+/** 用户粘进投喂框的真实抖音分享文案 */
+const DOUYIN_SHARE_TEXT = '7.48 :4pm b@n dN eBt:/ 04/09 刷完牙千万别漱口！原来你一直都刷错牙了# usmile色修牙膏# 笑容加色修牙膏 # 牙齿美白 # 科普  https://v.douyin.com/AOKiDBd4KTM/ 复制此链接，打开Dou音搜索，直接观看视频！'
+
+test('splitTrendSourceText：整段分享文案拆出链接，#话题标签留在原文里', () => {
+  const { url, sourceText } = splitTrendSourceText(DOUYIN_SHARE_TEXT)
+  assert.equal(url, 'https://v.douyin.com/AOKiDBd4KTM/')
+  // 品牌与品类的一手信息必须留住
+  assert.match(sourceText, /#\s*usmile色修牙膏/)
+  assert.match(sourceText, /#\s*牙齿美白/)
+  // 标题文案留住
+  assert.match(sourceText, /刷完牙千万别漱口/)
+  // 链接与尾部引导语不算原文
+  assert.doesNotMatch(sourceText, /v\.douyin\.com/)
+  assert.doesNotMatch(sourceText, /复制此链接/)
+  assert.doesNotMatch(sourceText, /Dou音搜索/)
+  // 抖音口令前缀（作者名被打散 + 日期）不是标题文案
+  assert.doesNotMatch(sourceText, /eBt/)
+})
+
+test('splitTrendSourceText：只有纯链接时原文为空字符串', () => {
+  const { url, sourceText } = splitTrendSourceText('https://v.douyin.com/AOKiDBd4KTM/')
+  assert.equal(url, 'https://v.douyin.com/AOKiDBd4KTM/')
+  assert.equal(sourceText, '')
+})
+
+test('splitTrendSourceText：空输入与非 http 链接都不放行', () => {
+  assert.deepEqual(splitTrendSourceText(''), { url: null, sourceText: '' })
+  assert.deepEqual(splitTrendSourceText('   '), { url: null, sourceText: '' })
+  assert.equal(splitTrendSourceText('ftp://example.com/a.mp4').url, null)
+})
+
+test('normalizeSourceText：sourceText 是可选字段，缺省 / 非字符串一律当空', () => {
+  assert.equal(normalizeSourceText(undefined), '')
+  assert.equal(normalizeSourceText(null), '')
+  assert.equal(normalizeSourceText(123), '')
+  assert.equal(normalizeSourceText({}), '')
+  assert.equal(normalizeSourceText(''), '')
+})
+
+test('normalizeSourceText：压空白、去首尾，超长截断且不拦腰砍断话题标签', () => {
+  assert.equal(normalizeSourceText('  刷完牙   千万别漱口 \n'), '刷完牙 千万别漱口')
+  const long = `#usmile色修牙膏${'x'.repeat(2000)}`
+  const clipped = normalizeSourceText(long)
+  assert.ok(clipped.length <= 1000, 'sourceText 必须被截断到 1000 字以内')
+  assert.ok(clipped.startsWith('#usmile色修牙膏'))
+  // 截断点落在标签中间时，退回到标签开头
+  const tagCut = normalizeSourceText(`${'x'.repeat(600)} #usmile色修牙膏${'y'.repeat(600)}`)
+  assert.ok(tagCut.length <= 1000)
+  assert.doesNotMatch(tagCut, /#usmile色修牙膏/)
 })

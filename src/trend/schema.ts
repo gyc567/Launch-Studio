@@ -50,6 +50,8 @@ export interface TrendFabe {
 
 export interface TrendProductPitch {
   first_appear_sec: number
+  /** 品牌/商品名（由分享文案的话题标签直填，不依赖模型听写） */
+  brand?: string
   fabe: TrendFabe
   is_cause_of_twist: boolean
 }
@@ -227,6 +229,7 @@ function parseProductPitch(raw: unknown): TrendProductPitch {
   const fabe = isRecord(pitch.fabe) ? pitch.fabe : {}
   return {
     first_appear_sec: readSeconds(pitch.first_appear_sec),
+    ...(readText(pitch.brand, 120) ? { brand: readText(pitch.brand, 120) } : {}),
     fabe: {
       F: readText(fabe.F, 1000),
       A: readText(fabe.A, 1000),

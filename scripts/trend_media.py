@@ -4,7 +4,8 @@
 用法：
     .venv-trend/bin/python scripts/trend_media.py \
         --input "https://v.douyin.com/xxxx/ 或 /path/to/video.mp4" \
-        --work-dir /tmp/trend-job-1
+        --work-dir /tmp/trend-job-1 \
+        [--source-text "分享文案原文（含 #话题标签）"]
 
 产物（写入 work-dir）：
     video.*           下载的源视频（若输入为本地路径则直接使用原文件）
@@ -42,6 +43,49 @@ def run(cmd: list[str], timeout: int = 300) -> subprocess.CompletedProcess[str]:
     return proc
 
 
+MOBILE_UA = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+)
+
+
+def download_douyin_share(source: str, work_dir: Path) -> tuple[Path, str, str] | None:
+    """免登录解析抖音分享链接 → 下载 720p 视频。失败返回 None 由 yt-dlp 兜底。"""
+    import re
+    import urllib.request
+
+    def fetch(url: str, timeout: int = 25) -> tuple[bytes, str]:
+        req = urllib.request.Request(url, headers={"User-Agent": MOBILE_UA, "Referer": "https://www.douyin.com/"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read(), resp.geturl()
+
+    _, final_url = fetch(source, timeout=20)
+    match = re.search(r"/(?:video|note)/(\d+)", final_url) or re.search(r"modal_id=(\d+)", final_url)
+    if not match:
+        log(f"→ 无法从链接提取视频 ID：{final_url}")
+        return None
+    aweme_id = match.group(1)
+    html, _ = fetch(f"https://www.iesdouyin.com/share/video/{aweme_id}/", timeout=20)
+    page = html.decode("utf-8", errors="ignore")
+
+    play = re.search(r'"play_addr"\s*:\s*\{[^{}]*?"url_list"\s*:\s*\[\s*"(https:[^"]+)"', page)
+    if not play:
+        log("→ 分享页未找到 play_addr")
+        return None
+    video_url = play.group(1).replace("\\u002F", "/").replace("\\/", "/")
+    title_match = re.search(r"<title>(.*?)</title>", page, re.S)
+    title = title_match.group(1).strip() if title_match else f"douyin-{aweme_id}"
+
+    out_path = work_dir / "video.mp4"
+    log(f"→ 免登录解析成功：{aweme_id}，开始下载…")
+    data, _ = fetch(video_url, timeout=120)
+    if len(data) < 100_000 or b"<html" in data[:200].lower():
+        log(f"→ 下载内容不是有效视频（{len(data)} 字节）")
+        return None
+    out_path.write_bytes(data)
+    return out_path.resolve(), title, "douyin"
+
+
 def resolve_video(source: str, work_dir: Path) -> tuple[Path, str, str]:
     """返回 (视频路径, 标题, 平台)。"""
     local = Path(source).expanduser()
@@ -52,6 +96,16 @@ def resolve_video(source: str, work_dir: Path) -> tuple[Path, str, str]:
         raise RuntimeError(f"不是有效的视频路径或链接：{source}")
 
     platform = "douyin" if "douyin.com" in source else "web"
+    # 抖音短链优先走免登录分享页解析（2026-12-17 实测：yt-dlp 无 cookie 必报 Fresh cookies，
+    # 而 iesdouyin 分享页无需登录态/签名即可拿到 720p 播放地址）。
+    if platform == "douyin":
+        try:
+            result = download_douyin_share(source, work_dir)
+            if result:
+                return result
+        except Exception as exc:
+            log(f"→ 分享页免登录解析未成功，回退 yt-dlp：{exc}")
+
     out_tpl = str(work_dir / "video.%(ext)s")
     cmd = [
         "yt-dlp",
@@ -149,8 +203,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="TrendLab 本地视频预处理")
     parser.add_argument("--input", required=True, help="视频 URL 或本地文件路径")
     parser.add_argument("--work-dir", required=True, help="输出目录")
-    parser.add_argument("--model", default=os.environ.get("TREND_WHISPER_MODEL", "small"))
+    # medium 比 small 明显更准（实测：中文同音字「漱口/竖口」「生物霉/生物煤」）
+    # 而转录本身只要十几秒（模型下载一次即可），所以默认用 medium。
+    parser.add_argument("--model", default=os.environ.get("TREND_WHISPER_MODEL", "medium"))
     parser.add_argument("--frames", type=int, default=8)
+    # 分享文案原文（含 #话题标签）：品牌与品类的一手信息，没有就不写进 manifest
+    parser.add_argument("--source-text", default="", help="分享文案原文（含 #话题标签）")
     args = parser.parse_args()
 
     work_dir = Path(args.work_dir).expanduser().resolve()
@@ -172,6 +230,9 @@ def main() -> int:
         "transcript": transcript,
         "frames": frames,
     }
+    source_text = args.source_text.strip()
+    if source_text:
+        manifest["sourceText"] = source_text
     (work_dir / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8",
     )

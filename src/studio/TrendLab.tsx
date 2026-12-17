@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { translations, type Locale, type Messages } from '../i18n'
 import type { TrendEntitlement, TrendPlan } from '../trend/plans'
 import type { TrendAnalysis, TrendPlotBeat } from '../trend/schema'
+import { splitTrendSourceText } from '../trend/source-text'
 import type { TrendAnalysisSummary, TrendProduct, TrendQuotaResult } from '../trend/store'
 import { TrendFeedPanel } from './TrendFeed'
 import { Icon } from './ui'
@@ -94,18 +95,12 @@ function readTextList(value: unknown): string[] {
   return Array.isArray(value) ? value.map(readText).filter(Boolean) : []
 }
 
-/** 支持直接粘贴抖音分享口令（自动提取其中的 http/https 链接） */
+/**
+ * 支持直接粘贴抖音分享口令（自动提取其中的 http/https 链接）。
+ * 链接之外的原文（#话题标签、标题文案）由 splitTrendSourceText 一并带出。
+ */
 export function extractTrendUrl(raw: string): string | null {
-  const trimmed = raw.trim()
-  if (!trimmed) return null
-  const match = /https?:\/\/[^\s，。；、！"'<>）)】\]]+/i.exec(trimmed)
-  const candidate = (match?.[0] ?? trimmed).replace(/[.,;，。；]+$/, '')
-  try {
-    const parsed = new URL(candidate)
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null
-  } catch {
-    return null
-  }
+  return splitTrendSourceText(raw).url
 }
 
 function normalizeRemix(raw: unknown): RemixScript {
@@ -447,7 +442,8 @@ export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }
   async function analyze(event: FormEvent) {
     event.preventDefault()
     if (busy || locked) return
-    const url = extractTrendUrl(input)
+    // 粘进来的是整段分享文案：链接给下载，#话题标签等原文给拆解模型纠错用
+    const { url, sourceText } = splitTrendSourceText(input)
     if (!url) {
       setError('invalidUrl')
       return
@@ -457,7 +453,7 @@ export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }
     setNotice(null)
     setCopied(false)
     try {
-      const data = await post('/api/trend/analyze', { url })
+      const data = await post('/api/trend/analyze', { url, sourceText })
       const analysis = isRecord(data.analysis) ? data.analysis as unknown as TrendAnalysis : null
       if (!analysis) throw new Error('failed')
       const detail: AnalysisDetail = {

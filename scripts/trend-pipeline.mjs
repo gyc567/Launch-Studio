@@ -27,6 +27,9 @@ export const DEFAULT_VISION_MODEL = 'lukey03/qwen3.5-9b-abliterated-vision:lates
 // minimax-m2.7:cloud 已于 2026-11-09 上游下线；默认直接用视觉模型，可用 TREND_TEXT_MODEL 指定更快的云端文本模型。
 export const DEFAULT_TEXT_MODEL = '';
 
+// 分享文案原文（#话题标签 + 标题文案）的长度上限，与 src/trend/source-text.ts 保持一致。
+export const MAX_SOURCE_TEXT_LENGTH = 1000;
+
 const MAX_FRAMES = 8;
 const VISION_BATCH_SIZE = 4;
 const DEFAULT_MEDIA_TIMEOUT_MS = 10 * 60 * 1000;
@@ -338,18 +341,39 @@ function resolvePython(config) {
   );
 }
 
-async function runMediaExtraction({ input, workDir, config }) {
+/**
+ * 归一化分享文案原文（#话题标签 + 标题文案）。
+ *
+ * 可选字段：非字符串 / 缺省一律当空字符串，缺省行为与从前完全一致。
+ * 长度上限 MAX_SOURCE_TEXT_LENGTH，超出截断 —— 截断点落在话题标签中间时
+ * 往回退到标签开头（#usmile色修 → #usmile）。
+ * 与 src/trend/source-text.ts 保持同一套规则。
+ */
+export function normalizeSourceText(value, maxLength = MAX_SOURCE_TEXT_LENGTH) {
+  if (typeof value !== 'string') return '';
+  const collapsed = value.replace(/\s+/g, ' ').trim();
+  if (collapsed.length <= maxLength) return collapsed;
+  const cut = collapsed.slice(0, maxLength);
+  const hash = cut.lastIndexOf('#');
+  return (hash > maxLength * 0.5 ? cut.slice(0, hash) : cut).trim();
+}
+
+async function runMediaExtraction({ input, workDir, config, sourceText = '' }) {
+  const sharedText = normalizeSourceText(sourceText);
   if (config.runMedia) {
-    const result = await config.runMedia({ input, workDir });
-    if (result && typeof result === 'object') return result;
+    const result = await config.runMedia({ input, workDir, sourceText: sharedText });
+    if (result && typeof result === 'object') return mergeSourceText(result, sharedText);
   } else {
     if (!fs.existsSync(config.mediaScript)) {
       throw new Error(`media_script_not_found: 未找到媒体脚本 ${config.mediaScript}`);
     }
     const pythonBin = resolvePython(config);
+    const mediaArgs = [config.mediaScript, '--input', input, '--work-dir', workDir];
+    // 分享文案原文交给媒体层写进 manifest（没有就不传，行为与从前一致）
+    if (sharedText) mediaArgs.push('--source-text', sharedText);
     const res = await runProcess(
       pythonBin,
-      [config.mediaScript, '--input', input, '--work-dir', workDir],
+      mediaArgs,
       { cwd: PROJECT_ROOT, timeoutMs: config.mediaTimeoutMs },
     );
     if (res.error) {
@@ -379,7 +403,18 @@ async function runMediaExtraction({ input, workDir, config }) {
   if (!isPlainObject(manifest) || manifest.ok !== true) {
     throw new Error(`trend_media_failed: ${manifest?.error || 'manifest.ok is not true'}`);
   }
-  return manifest;
+  return mergeSourceText(manifest, sharedText);
+}
+
+/**
+ * 把分享文案原文并进 manifest。
+ *
+ * 媒体层（trend_media.py）已经会写 sourceText；这里再兜一次底，
+ * 这样即使换了自定义的 runMedia 实现，prompt 也一定拿得到原文。
+ */
+function mergeSourceText(manifest, sourceText) {
+  if (!sourceText) return manifest;
+  return { ...manifest, sourceText };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -547,6 +582,42 @@ async function describeKeyframes(frames, config) {
   return descriptions.join('\n');
 }
 
+/**
+ * Pick three real transcript timestamps to use as example beat boundaries.
+ * Examples that are already true timestamps stop the model from inventing
+ * evenly spaced (and usually wrong) time ranges.
+ */
+function pickTimelineMarks(transcript, durationSec) {
+  const total = Number(durationSec) || 30;
+  const stamps = (Array.isArray(transcript) ? transcript : [])
+    .map((seg) => Number(seg?.start))
+    .filter((v) => Number.isFinite(v))
+    .sort((a, b) => a - b);
+  const fallback = [total * 0.05, total * 0.25, total * 0.6];
+  if (!stamps.length) return fallback;
+  const at = (ratio) => {
+    const idx = Math.min(stamps.length - 1, Math.max(0, Math.round(stamps.length * ratio)));
+    return stamps[idx];
+  };
+  return [at(0.08), at(0.28), at(0.62)].map((v) => Math.min(total - 0.1, Math.max(0.1, v)));
+}
+
+/**
+ * Sample the transcript for the prompt.
+ * A 3-minute video can carry 100+ lines; feeding all of them in squeezes the
+ * model's output budget until the JSON gets cut off mid-object.
+ */
+export function formatTranscriptSampled(transcript, maxLines = 30) {
+  const rows = Array.isArray(transcript) ? transcript : [];
+  if (rows.length <= maxLines) return formatTranscript(transcript);
+  const step = rows.length / maxLines;
+  const picked = [];
+  for (let i = 0; i < maxLines; i += 1) {
+    picked.push(rows[Math.min(rows.length - 1, Math.floor(i * step))]);
+  }
+  return formatTranscript(picked);
+}
+
 function buildAnalysisPrompt({ input, manifest, visualNotes }) {
   const meta = {
     platform: manifest.platform || 'unknown',
@@ -555,13 +626,23 @@ function buildAnalysisPrompt({ input, manifest, visualNotes }) {
     url: input,
   };
   const endSec = formatTimestamp(meta.duration_sec || 30);
+  // 示例时间取自真实转录的分位点 —— 示例本身就是真实时间戳，模型照抄也不会错。
+  const marks = pickTimelineMarks(manifest.transcript, meta.duration_sec);
+  const m1 = formatTimestamp(marks[0]);
+  const m2 = formatTimestamp(marks[1]);
+  const m3 = formatTimestamp(marks[2]);
+  // 分享文案里带话题标签（#usmile色修牙膏），那是品牌与品类的第一手信息，别浪费。
+  const sourceText = asString(manifest.sourceText).trim();
   return `你是资深短视频带货编剧与爆款拆解专家。请结合「带时间戳的口播转录」和「关键帧画面描述」，拆解这条爆款视频。
 
 【视频信息】
 ${JSON.stringify(meta, null, 2)}
 
-【口播转录（带时间戳）】
-${formatTranscript(manifest.transcript)}
+【口播转录（带时间戳，长视频已按时间均匀抽样，请据抽样点推断未展示的过渡）】
+${formatTranscriptSampled(manifest.transcript)}
+
+【原始文案（分享时带的话题标签/标题，含品牌与品类信息）】
+${sourceText || '（无）'}
 
 【关键帧画面描述（含硬字幕/花字与商品展示）】
 ${visualNotes}
@@ -569,8 +650,11 @@ ${visualNotes}
 【输出要求】
 只输出一个合法 JSON 对象，禁止 markdown 代码块，禁止任何解释文字，禁止尾随逗号。所有文本使用简体中文。
 **不要输出 video_meta / transcript / url / title / duration_sec** —— 这些由系统自动填写，你只输出下面列出的字段。
-长度限制（重要）：每个文本字段不超过 40 字；plot_beats 只写 4 拍；整体输出不超过 900 字。
+长度限制（重要）：plot_beats[].copy 不超过 30 字（只写该拍最关键的一句），visual 不超过 25 字；只写 4 拍；整体输出不超过 900 字。
 全部文本一律使用**简体中文**（不要繁体字）。
+
+**四拍时间轴**：每拍 time_range 必须取自【口播转录】里真实出现的时间戳，按剧情推进排列，覆盖 0.0s→${endSec}s；长度按剧情权重分配（钩子拍短、产品讲解拍长都可以），严禁平均分配，严禁照抄示例数值。
+**用词纠错**：转录由语音识别生成，可能有同音错字（如「漱口→竖口」「氟→浮」「色修→生物霉」「色素菌斑→色字均斑」），引用前按上下文与画面纠正。**商品名称以【原始文案】的话题标签字面为准**（如「#usmile色修牙膏」→ 一律写「usmile 色修牙膏」），禁止沿用转录里的错字变体。
 严格使用以下结构（字段名不可更改）：
 {
   "video_meta": {
@@ -589,11 +673,10 @@ ${visualNotes}
     "strength_score": 8
   },
   "plot_beats": [
-    {"role": "立靶子", "time_range": "0.0-6.0s", "emotion": "主导情绪", "intensity": 7, "copy": "该拍核心文案", "visual": "该拍关键画面"},
-    {"role": "假解决", "time_range": "6.0-14.0s", "emotion": "主导情绪", "intensity": 5, "copy": "...", "visual": "..."},
-    {"role": "真问题", "time_range": "14.0-25.0s", "emotion": "主导情绪", "intensity": 9, "copy": "...", "visual": "..."},
-    {"role": "落点", "time_range": "25.0-${endSec}s", "emotion": "主导情绪", "intensity": 6, "copy": "...", "visual": "..."}
+    {"role": "立靶子", "time_range": "0.0-${m1}s", "emotion": "主导情绪", "intensity": 7, "copy": "该拍核心文案（转录原话精简，30字内）", "visual": "该拍关键画面"},
+    {"role": "落点", "time_range": "${m3}-${endSec}s", "emotion": "主导情绪", "intensity": 6, "copy": "...", "visual": "..."}
   ],
+  "（plot_beats 一共 4 项，角色依次为 立靶子 / 假解决 / 真问题 / 落点，时间段必须首尾相接覆盖全片）",
   "product_pitch": {
     "first_appear_sec": 12.0,
     "fabe": {
@@ -634,6 +717,19 @@ function asString(value, fallback = '') {
   return String(value);
 }
 
+/**
+ * Trim a transcript quote down to a usable single line.
+ * The model tends to dump a whole beat's dialogue into `copy`; the UI wants
+ * the one line that carries the beat, so cut on a sentence boundary.
+ */
+export function trimQuote(text, maxChars = 45) {
+  const value = asString(text).replace(/\s+/g, ' ').trim();
+  if (value.length <= maxChars) return value;
+  const cut = value.slice(0, maxChars);
+  const boundary = Math.max(cut.lastIndexOf('。'), cut.lastIndexOf('，'), cut.lastIndexOf('、'), cut.lastIndexOf(' '));
+  return (boundary > maxChars * 0.4 ? cut.slice(0, boundary) : cut) + '…';
+}
+
 function asStringArray(value) {
   if (!Array.isArray(value)) return [];
   return value.map((item) => asString(item)).filter(Boolean);
@@ -647,17 +743,58 @@ function normalizePlotBeats(beats) {
       byRole.set(beat.role, beat);
     }
   }
-  return PLOT_ROLES.map((role, index) => {
+  const normalized = PLOT_ROLES.map((role, index) => {
     const source = byRole.get(role) || list[index] || {};
     return {
       role,
       time_range: asString(source.time_range),
       emotion: asString(source.emotion),
       intensity: clampScore(source.intensity),
-      copy: asString(source.copy),
-      visual: asString(source.visual),
+      copy: trimQuote(source.copy, 45),
+      visual: trimQuote(source.visual, 30),
     };
   });
+  return stitchBeatTimeline(normalized);
+}
+
+/**
+ * Make the four beats cover the whole video without gaps.
+ * The model picks boundaries from sampled transcript lines and leaves holes
+ * between them; the UI draws the timeline, so holes read as missing footage.
+ */
+export function stitchBeatTimeline(beats) {
+  const parsed = beats.map((beat) => {
+    const match = asString(beat.time_range).match(/(-?\d+(?:\.\d+)?)\s*-\s*(-?\d+(?:\.\d+)?)/);
+    return match ? { ...beat, start: Number(match[1]), end: Number(match[2]) } : { ...beat, start: null, end: null };
+  });
+  const known = parsed.filter((b) => b.start !== null && b.end !== null);
+  if (known.length < 2) return parsed;
+  // 前一拍结束于后一拍开始 —— 后者更贴近真实剧情，后者的结束时间更可信
+  for (let i = 0; i < parsed.length - 1; i += 1) {
+    const cur = parsed[i];
+    const next = parsed[i + 1];
+    if (cur.end === null || next.start === null) continue;
+    if (Math.abs(cur.end - next.start) > 0.01) {
+      cur.end = next.start;
+      cur.time_range = `${formatTimestamp(cur.start)}-${formatTimestamp(cur.end)}s`;
+    }
+  }
+  return parsed;
+}
+
+/**
+ * Pull the brand/product out of the share text hashtags.
+ * Speech recognition mangles product names ("色修" → "生物霉"), but the
+ * hashtag the uploader typed is authoritative — so read it, don't ask the model.
+ */
+export function extractBrandFromSourceText(sourceText) {
+  const text = asString(sourceText);
+  if (!text) return '';
+  const tags = [...text.matchAll(/#\s*([^#\s]{2,30})/g)].map((m) => m[1].trim()).filter(Boolean);
+  if (!tags.length) return '';
+  const first = tags[0];
+  const brand = first.replace(/(牙膏|面膜|精华|水乳|套装|洗发水|沐浴露|纸巾|洗衣液|口红|面霜|防晒|护肤|彩妆|零食|螺蛳粉)$/u, '').trim();
+  return brand || first;
 }
 
 function normalizeAnalysis(parsed, { input, manifest }) {
@@ -668,6 +805,7 @@ function normalizeAnalysis(parsed, { input, manifest }) {
   const rawClosing = isPlainObject(parsed.closing_copy) ? parsed.closing_copy : {};
 
   const firstAppear = Number(rawPitch.first_appear_sec);
+  const brandFromSource = extractBrandFromSourceText(manifest.sourceText);
   const duration = Number(manifest.duration_sec ?? rawMeta.duration_sec ?? 0);
 
   return {
@@ -693,6 +831,8 @@ function normalizeAnalysis(parsed, { input, manifest }) {
     plot_beats: normalizePlotBeats(parsed.plot_beats),
     product_pitch: {
       first_appear_sec: Number.isFinite(firstAppear) ? firstAppear : null,
+      // 品牌名由话题标签直填 —— 模型会把「色修」听成「生物霉」，但标签不会错。
+      ...(brandFromSource ? { brand: brandFromSource } : {}),
       fabe: {
         F: asString(rawFabe.F),
         A: asString(rawFabe.A),
@@ -711,9 +851,11 @@ function normalizeAnalysis(parsed, { input, manifest }) {
   };
 }
 
-export async function analyzeVideo({ input, workRoot } = {}, options = {}) {
+export async function analyzeVideo({ input, workRoot, sourceText } = {}, options = {}) {
   const url = typeof input === 'string' ? input.trim() : '';
   if (!url) throw new Error('input_required: 请提供非空视频 URL 或本地文件路径');
+  // 分享文案原文（#话题标签 + 标题文案）：可选，用来纠正转录里的同音错字
+  const sharedText = normalizeSourceText(sourceText);
 
   const config = resolveConfig(options);
   const baseWorkRoot = workRoot || process.env.TREND_WORK_ROOT || os.tmpdir();
@@ -721,7 +863,7 @@ export async function analyzeVideo({ input, workRoot } = {}, options = {}) {
   const workDir = await fsp.mkdtemp(path.join(baseWorkRoot, 'trend-'));
 
   try {
-    const manifest = await runMediaExtraction({ input: url, workDir, config });
+    const manifest = await runMediaExtraction({ input: url, workDir, config, sourceText: sharedText });
     const frames = sampleFrames(manifest.frames, MAX_FRAMES);
     const visualNotes = await describeKeyframes(frames, config);
 

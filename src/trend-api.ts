@@ -21,6 +21,7 @@ import { installed } from './features'
 import { json, readJson } from './request'
 import { trendEntitlement, trendPlanIdFromSku, type TrendEntitlement } from './trend/plans'
 import { parseTrendAnalysis, type TrendAnalysis } from './trend/schema'
+import { normalizeSourceText } from './trend/source-text'
 import {
   addAccount,
   consumeAnalysisQuota,
@@ -123,6 +124,16 @@ function readVideoUrl(body: Record<string, unknown> | null): string | null {
   } catch {
     return null
   }
+}
+
+/**
+ * 分享文案原文（#话题标签 + 标题文案）。
+ *
+ * 可选字段：只有纯链接时为空字符串，缺省行为与从前完全一致。
+ * 长度上限 1000 —— 超长粘贴会撑爆请求体上限，宁可截断也不能让整个请求失败。
+ */
+function readSourceText(body: Record<string, unknown> | null): string {
+  return normalizeSourceText(body?.sourceText)
 }
 
 function readProductInput(body: Record<string, unknown> | null): Partial<TrendProductInput> {
@@ -278,6 +289,8 @@ async function trendAnalyzeHandler(
   if (!videoUrl) {
     return json({ error: 'invalid_request', message: '请提供有效的视频链接（http/https）。' }, 400)
   }
+  // 分享文案原文：可选，用于纠正转录里的同音错字（品牌 / 品类）
+  const sourceText = readSourceText(body)
   const access = await trendAccess(request, env)
   const profile = await profileKey(request, env, url)
   const headers = profile.setCookie ? { 'Set-Cookie': profile.setCookie } : undefined
@@ -310,7 +323,7 @@ async function trendAnalyzeHandler(
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: videoUrl }),
+        body: JSON.stringify({ url: videoUrl, sourceText }),
       },
       ANALYZE_TIMEOUT_MS,
     )

@@ -37,7 +37,7 @@ import zlib from 'node:zlib';
 import dns from 'node:dns/promises';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { analyzeVideo, remixScript } from './trend-pipeline.mjs';
+import { analyzeVideo, normalizeSourceText, remixScript } from './trend-pipeline.mjs';
 import { collectTrendFeed, DEFAULT_DAILYHOT_BASE, resolveDailyHotBase } from './trend-feed.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -1640,9 +1640,11 @@ async function handleAnalyze(req, res) {
     sendJson(res, 400, { ok: false, error: 'url_required: 请提供非空视频 URL 或本地路径' });
     return;
   }
+  // 分享文案原文（#话题标签 + 标题文案）：可选，用来纠正转录里的同音错字
+  const sourceText = normalizeSourceText(raw?.sourceText);
   try {
     const analysis = await analyzeVideo(
-      { input, workRoot: TREND_WORK_ROOT },
+      { input, workRoot: TREND_WORK_ROOT, sourceText },
       { logger: (message) => process.stderr.write(`[trend] ${message}\n`) },
     );
     sendJson(res, 200, { ok: true, analysis });

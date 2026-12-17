@@ -316,6 +316,45 @@ async function testAnalyzeAndRemixMock() {
       assert.deepEqual(leftover, [], 'temporary workDir should be cleaned up');
     });
 
+    await checkAsync('analyzeVideo threads share-text sourceText into the analysis prompt', async () => {
+      calls.length = 0;
+      const shared = '刷完牙千万别漱口！#源文案测试标签TESTONLY #牙齿美白';
+      await analyzeVideo(
+        { input: 'https://example.com/viral.mp4', workRoot, sourceText: shared },
+        {
+          ollamaUrl: mock.url,
+          textModel: TEXT_MODEL,
+          runMedia: async ({ workDir, sourceText }) => {
+            await fsp.writeFile(
+              path.join(workDir, 'manifest.json'),
+              JSON.stringify({ ...sampleManifest(frames), sourceText }),
+            );
+          },
+        },
+      );
+      let mainCalls = calls.filter((c) => c.model === TEXT_MODEL && c.prompt.includes('爆款拆解专家。请结合'));
+      assert.ok(mainCalls.length >= 1, 'expected the main analysis prompt');
+      assert.match(mainCalls[0].prompt, /【原始文案/);
+      assert.match(mainCalls[0].prompt, /#源文案测试标签TESTONLY/);
+
+      // 不传 sourceText：字段缺席，prompt 里是「（无）」，缺省行为不变
+      calls.length = 0;
+      await analyzeVideo(
+        { input: 'https://example.com/viral.mp4', workRoot },
+        {
+          ollamaUrl: mock.url,
+          textModel: TEXT_MODEL,
+          runMedia: async ({ workDir }) => {
+            await fsp.writeFile(path.join(workDir, 'manifest.json'), JSON.stringify(sampleManifest(frames)));
+          },
+        },
+      );
+      mainCalls = calls.filter((c) => c.model === TEXT_MODEL && c.prompt.includes('爆款拆解专家。请结合'));
+      assert.ok(mainCalls.length >= 1);
+      assert.match(mainCalls[0].prompt, /（无）/);
+      assert.doesNotMatch(mainCalls[0].prompt, /#源文案测试标签TESTONLY/);
+    });
+
     await checkAsync('analyzeVideo falls back to vision model when text model HTTP fails', async () => {
       calls.length = 0;
       const fallbackMock = await startMockOllama((body) => {
@@ -443,11 +482,14 @@ async function writeMockMediaTools(dir, frames) {
       'fixture_dir = os.environ["MOCK_MEDIA_FIXTURE_DIR"]',
       'with open(os.path.join(fixture_dir, "manifest-template.json"), "r", encoding="utf-8") as f:',
       '    manifest = json.load(f)',
+      'source_text = args[args.index("--source-text") + 1] if "--source-text" in args else ""',
       'os.makedirs(work_dir, exist_ok=True)',
       'for frame in manifest["frames"]:',
       '    dst = os.path.join(work_dir, os.path.basename(frame["path"]))',
       '    shutil.copyfile(frame["path"], dst)',
       '    frame["path"] = dst',
+      'if source_text:',
+      '    manifest["sourceText"] = source_text',
       'with open(os.path.join(work_dir, "manifest.json"), "w", encoding="utf-8") as f:',
       '    json.dump(manifest, f, ensure_ascii=False)',
       '',
@@ -470,12 +512,14 @@ async function writeMockMediaTools(dir, frames) {
       'const workDir = args[args.indexOf("--work-dir") + 1];',
       'const fixtureDir = process.env.MOCK_MEDIA_FIXTURE_DIR;',
       'const manifest = JSON.parse(fs.readFileSync(path.join(fixtureDir, "manifest-template.json"), "utf8"));',
+      'const sourceText = args.includes("--source-text") ? args[args.indexOf("--source-text") + 1] : "";',
       'fs.mkdirSync(workDir, { recursive: true });',
       'for (const frame of manifest.frames) {',
       '  const dst = path.join(workDir, path.basename(frame.path));',
       '  fs.copyFileSync(frame.path, dst);',
       '  frame.path = dst;',
       '}',
+      'if (sourceText) manifest.sourceText = sourceText;',
       'fs.writeFileSync(path.join(workDir, "manifest.json"), JSON.stringify(manifest));',
       '',
     ].join('\n'),
@@ -492,7 +536,9 @@ async function testRenderAgentHttp() {
   const { pyScript, binDir } = await writeMockMediaTools(path.join(WORK_DIR, 'http-tools'), frames);
 
   let failNext = false;
+  const prompts = [];
   const mock = await startMockOllama((body) => {
+    prompts.push(body.prompt);
     if (failNext) return { status: 500, body: { error: 'mock_ollama_down' } };
     if (body.images?.length) return '[0.00s] 构图: 特写 | 动作: 演示 | 字幕: 无 | 商品: 无商品';
     if (body.prompt.includes('二创带货短视频剧本')) {
@@ -570,6 +616,19 @@ async function testRenderAgentHttp() {
       assert.equal(analysis.video_meta.platform, 'douyin');
       assert.equal(analysis.plot_beats.length, 4);
       assert.equal(analysis.hook_3s.hook_type, '痛点');
+    });
+
+    await checkAsync('POST /analyze forwards share-text sourceText into the LLM prompt', async () => {
+      prompts.length = 0;
+      const res = await requestJson(baseUrl, 'POST', '/analyze', {
+        url: 'https://example.com/viral.mp4',
+        sourceText: '刷完牙千万别漱口！#源文案测试标签TESTONLY',
+      });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal(res.body.ok, true);
+      const main = prompts.find((p) => p.includes('爆款拆解专家。请结合'));
+      assert.ok(main, 'expected the main analysis prompt to be sent');
+      assert.match(main, /#源文案测试标签TESTONLY/);
     });
 
     await checkAsync('POST /remix validates missing product with 400', async () => {
