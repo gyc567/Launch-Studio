@@ -216,7 +216,7 @@ def build_voice_track(work: Path, cues: list[tuple[float, float, str]], clips: l
     return out
 
 
-def render_poster_from_frame(frame: Image.Image, path: Path) -> None:
+def render_poster_from_frame(frame: Image.Image, path: Path, title: str = "", subtitle: str = "") -> None:
     """用 AI 帧做底，压暗后叠中文标题。"""
     img = fit_frame(frame, 1.02, 0.0, 0.0).convert("RGBA")
     scrim = Image.new("RGBA", img.size, (0, 0, 0, 0))
@@ -228,9 +228,15 @@ def render_poster_from_frame(frame: Image.Image, path: Path) -> None:
     d = ImageDraw.Draw(img)
     d.rounded_rectangle([70, 74, 250, 112], radius=6, fill=ms.ORANGE + (240,))
     d.text((160, 93), "短剧·第 01 集", font=ms.font(23, True), fill=(12, 16, 28), anchor="mm")
-    ms.glow_text(img, (70, 250), "倒转五秒", ms.font(126, True), fill=ms.WHITE, glow=ms.ORANGE, radius=34, anchor="lm")
+    title = (str(title or "").strip() or "倒转五秒")
+    # 标题太长就缩字号，别让字冲出画面
+    title_font = ms.font(126 if len(title) <= 6 else (100 if len(title) <= 10 else 78), True)
+    ms.glow_text(img, (70, 250), title, title_font, fill=ms.WHITE, glow=ms.ORANGE, radius=34, anchor="lm")
     d.rectangle([72, 330, 300, 338], fill=ms.ORANGE + (255,))
-    d.text((70, 378), "丢的不是时间，是一个人的名字。", font=ms.font(40, False), fill=ms.MUTED, anchor="lm")
+    subtitle = (str(subtitle or "").strip() or "丢的不是时间，是一个人的名字。")
+    if len(subtitle) > 18:
+        subtitle = subtitle[:17] + "…"
+    d.text((70, 378), subtitle, font=ms.font(40, False), fill=ms.MUTED, anchor="lm")
     img.convert("RGB").save(path, quality=90)
 
 
@@ -297,7 +303,9 @@ def main() -> int:
             return 1
 
     shotlist = load_shotlist(shotlist_path)
-    shots = sorted(shotlist["shots"], key=lambda s: s["start"])
+    # ⚠️ 必须按**数值**排序：start 是字符串（"9.00" / "24.00"），
+    # 字符串排序会把 "24.00" 排到 "4.00" 前面 —— 成片镜头顺序会整个错掉。
+    shots = sorted(shotlist["shots"], key=lambda s: float(s["start"]))
 
     # --- 1. 旁白 ---------------------------------------------------------
     log("[1/5] 合成旁白 …")
@@ -338,10 +346,21 @@ def main() -> int:
         "-t", f"{cues[-1][1]:.3f}", str(out / "voiceover.mp3"),
     ])
     ms.write_captions(out / "captions.vtt", cues)
-    (out / "launch-copy.txt").write_text(ms.LAUNCH_COPY, encoding="utf-8")
-    (out / "MEDIA-LICENSE.txt").write_text(MEDIA_LICENSE_AI, encoding="utf-8")
+    # 发布文案按本片实际内容生成 —— 写死《倒转五秒》会让二创片带着别人的剧本。
+    title = str(shotlist.get("title") or "倒转五秒").strip()
+    logline = str(shotlist.get("logline") or "").strip()
+    lines = [f"《{title}》", ""]
+    if logline:
+        lines += [logline, ""]
+    for shot in shots:
+        line = str(shot.get("line") or "").strip()
+        if line:
+            lines.append(line)
+    lines += ["", f"—— 《{title}》· 每集一反转", "分镜工坊·分镜即成片", ""]
+    (out / "launch-copy.txt").write_text("\n".join(lines), encoding="utf-8")
+    (out / "MEDIA-LICENSE.txt").write_text(MEDIA_LICENSE_AI.replace("《倒转五秒》", f"《{title}》"), encoding="utf-8")
     poster_source = frames.get("S02") or frames.get("S10") or next(iter(frames.values()))
-    render_poster_from_frame(poster_source, out / "poster.jpg")
+    render_poster_from_frame(poster_source, out / "poster.jpg", title, logline)
 
     # --- 5. 打包 ----------------------------------------------------------
     kit = out / "launch-kit.zip"

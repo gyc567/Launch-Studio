@@ -7,6 +7,7 @@
  *   starter_trend_usage     按自然月（UTC YYYY-MM）统计拆解用量
  *   starter_trend_feed      每日爆款流（hotlist 全站共享；seed 按 profile_id 隔离）
  *   starter_trend_accounts  种子账号（按 profile_id 隔离，记录上次同步时间与错误）
+ *   starter_trend_jobs      一键出片任务（按 profile_id 隔离，记录渲染机 job_id 与进度）
  *
  * ⚠️ 诚实降级：D1 没配时 `trendStoreAvailable` 返回 false，读接口返回空列表，
  * 写接口抛 `d1_not_configured`，由 API 层如实告知前端，**不假装存上了**。
@@ -167,6 +168,47 @@ export interface TrendAccountSyncInput {
   lastError?: string | null
 }
 
+/* -------------------------------------------------------------------------- */
+/* 一键出片任务（S3）                                                          */
+/* -------------------------------------------------------------------------- */
+
+export type TrendJobStatus = 'running' | 'completed' | 'failed'
+
+export interface TrendJob {
+  id: string
+  profileId: string
+  analysisId: string
+  productId: string
+  /** 渲染机侧的 jobId（POST /produce 返回的那个） */
+  jobId: string
+  status: TrendJobStatus
+  error: string | null
+  /** 阶段文字，例如「出图 3/12」 */
+  progress: string
+  /** 渲染机返回的最终产物（filmPath / posterPath / zipPath / outputs ...） */
+  result: unknown | null
+  createdAt: number
+  updatedAt: number
+}
+
+export interface CreateTrendJobInput {
+  id?: string
+  analysisId: string
+  productId: string
+  jobId: string
+  status?: TrendJobStatus
+  progress?: string
+  result?: unknown | null
+  error?: string | null
+}
+
+export interface UpdateTrendJobInput {
+  status?: TrendJobStatus
+  error?: string | null
+  progress?: string
+  result?: unknown | null
+}
+
 interface TrendFeedRow {
   id: string
   sourceType: string
@@ -190,6 +232,7 @@ const PRODUCTS_TABLE = 'starter_trend_products'
 const USAGE_TABLE = 'starter_trend_usage'
 const FEED_TABLE = 'starter_trend_feed'
 const ACCOUNTS_TABLE = 'starter_trend_accounts'
+const JOBS_TABLE = 'starter_trend_jobs'
 
 const PRODUCT_COLUMNS = `id, profile_id AS profileId, name, audience, feature, advantage,
   benefit, evidence, price_anchor AS priceAnchor, created_at AS createdAt`
@@ -201,6 +244,9 @@ const FEED_COLUMNS = `id, source_type AS sourceType, platform, title, url, pic,
 
 const ACCOUNT_COLUMNS = `id, profile_id AS profileId, homepage_url AS homepageUrl, nickname, category,
   enabled, last_synced_at AS lastSyncedAt, last_error AS lastError, created_at AS createdAt`
+
+const JOB_COLUMNS = `id, profile_id AS profileId, analysis_id AS analysisId, product_id AS productId,
+  job_id AS jobId, status, error, result_json AS resultJson, created_at AS createdAt, updated_at AS updatedAt`
 
 /**
  * 幂等建表（逐条执行，D1 的 prepare 不支持一次跑多条 SQL）。
@@ -276,6 +322,20 @@ async function ensureSchema(db: TrendD1): Promise<void> {
     )`,
     `CREATE INDEX IF NOT EXISTS idx_starter_trend_accounts_profile_created
       ON ${ACCOUNTS_TABLE} (profile_id, created_at DESC)`,
+    `CREATE TABLE IF NOT EXISTS ${JOBS_TABLE} (
+      id TEXT PRIMARY KEY,
+      profile_id TEXT NOT NULL,
+      analysis_id TEXT NOT NULL,
+      product_id TEXT NOT NULL,
+      job_id TEXT NOT NULL,
+      status TEXT NOT NULL,
+      error TEXT,
+      result_json TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_starter_trend_jobs_profile_created
+      ON ${JOBS_TABLE} (profile_id, created_at DESC)`,
   ]
   try {
     for (const sql of statements) await db.prepare(sql).run()
@@ -1033,4 +1093,182 @@ export async function updateAccountSync(
       .run()
   }
   return true
+}
+
+/* -------------------------------------------------------------------------- */
+/* 一键出片任务                                                               */
+/* -------------------------------------------------------------------------- */
+
+interface TrendJobRow {
+  id: string
+  profileId: string
+  analysisId: string
+  productId: string
+  jobId: string
+  status: string
+  error: string | null
+  resultJson: string | null
+  createdAt: number
+  updatedAt: number
+}
+
+/** result_json 里装 { progress, result } —— 进度与最终产物都放得下，又不额外加列 */
+interface TrendJobEnvelope {
+  progress?: string
+  result?: unknown
+}
+
+function mapJobRow(row: TrendJobRow): TrendJob {
+  let envelope: TrendJobEnvelope = {}
+  if (typeof row.resultJson === 'string' && row.resultJson) {
+    try {
+      const parsed: unknown = JSON.parse(row.resultJson)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        envelope = parsed as TrendJobEnvelope
+      }
+    } catch {
+      envelope = {}
+    }
+  }
+  const status: TrendJobStatus =
+    row.status === 'completed' ? 'completed' : row.status === 'failed' ? 'failed' : 'running'
+  return {
+    id: row.id,
+    profileId: row.profileId,
+    analysisId: row.analysisId,
+    productId: row.productId,
+    jobId: row.jobId,
+    status,
+    error: row.error ?? null,
+    progress: cleanText(envelope.progress, 200),
+    result: envelope.result ?? null,
+    createdAt: Number(row.createdAt) || 0,
+    updatedAt: Number(row.updatedAt) || 0,
+  }
+}
+
+export async function createJob(
+  env: TrendStoreEnv,
+  profileId: string,
+  input: CreateTrendJobInput,
+): Promise<TrendJob> {
+  const db = requireDb(env, profileId)
+  await ensureSchema(db)
+  const id = cleanText(input.id, 64) || crypto.randomUUID()
+  const now = Date.now()
+  const job: TrendJob = {
+    id,
+    profileId,
+    analysisId: cleanText(input.analysisId, 64),
+    productId: cleanText(input.productId, 64),
+    jobId: cleanText(input.jobId, 128),
+    status: input.status ?? 'running',
+    error: input.error ? cleanText(input.error, 1000) : null,
+    progress: cleanText(input.progress, 200),
+    result: input.result ?? null,
+    createdAt: now,
+    updatedAt: now,
+  }
+  const envelope: TrendJobEnvelope = { progress: job.progress, result: job.result }
+  await db
+    .prepare(
+      `INSERT INTO ${JOBS_TABLE}
+         (id, profile_id, analysis_id, product_id, job_id, status, error, result_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(
+      job.id,
+      job.profileId,
+      job.analysisId,
+      job.productId,
+      job.jobId,
+      job.status,
+      job.error,
+      JSON.stringify(envelope),
+      job.createdAt,
+      job.updatedAt,
+    )
+    .run()
+  return job
+}
+
+/** 单条任务：必须同时匹配 id 与 profile_id，杜绝跨身份读取 */
+export async function getJob(
+  env: TrendStoreEnv,
+  profileId: string,
+  id: string,
+): Promise<TrendJob | null> {
+  const db = env.RATE_LIMIT_DB
+  if (!db || !profileId || !id) return null
+  try {
+    await ensureSchema(db)
+    const row = await db
+      .prepare(`SELECT ${JOB_COLUMNS} FROM ${JOBS_TABLE} WHERE id = ? AND profile_id = ?`)
+      .bind(id, profileId)
+      .first<TrendJobRow>()
+    return row ? mapJobRow(row) : null
+  } catch {
+    return null
+  }
+}
+
+/** 当前 profile 的出片任务列表（最近 N 条） */
+export async function listJobs(
+  env: TrendStoreEnv,
+  profileId: string,
+  limit = 20,
+): Promise<TrendJob[]> {
+  const db = env.RATE_LIMIT_DB
+  if (!db || !profileId) return []
+  const safeLimit = Math.max(1, Math.min(100, Math.floor(limit) || 20))
+  try {
+    await ensureSchema(db)
+    const { results } = await db
+      .prepare(
+        `SELECT ${JOB_COLUMNS}
+         FROM ${JOBS_TABLE}
+         WHERE profile_id = ?
+         ORDER BY created_at DESC, id DESC
+         LIMIT ?`,
+      )
+      .bind(profileId, safeLimit)
+      .all<TrendJobRow>()
+    return results.map(mapJobRow)
+  } catch {
+    return []
+  }
+}
+
+/**
+ * 回写渲染机实时状态：status / error / progress / result。
+ * 只更新传入的字段，未传的保持原值（进度与产物写在同一个 result_json 信封里）。
+ */
+export async function updateJob(
+  env: TrendStoreEnv,
+  profileId: string,
+  id: string,
+  patch: UpdateTrendJobInput,
+): Promise<TrendJob | null> {
+  const db = env.RATE_LIMIT_DB
+  if (!db || !profileId || !id) return null
+  const existing = await getJob(env, profileId, id)
+  if (!existing) return null
+  const next: TrendJob = {
+    ...existing,
+    status: patch.status ?? existing.status,
+    error: patch.error !== undefined ? patch.error : existing.error,
+    progress: patch.progress !== undefined ? cleanText(patch.progress, 200) : existing.progress,
+    result: patch.result !== undefined ? patch.result : existing.result,
+    updatedAt: Date.now(),
+  }
+  const envelope: TrendJobEnvelope = { progress: next.progress, result: next.result }
+  await db
+    .prepare(
+      `UPDATE ${JOBS_TABLE}
+       SET status = ?, error = ?, result_json = ?, updated_at = ?
+       WHERE id = ? AND profile_id = ?`,
+    )
+    .bind(next.status, next.error, JSON.stringify(envelope), next.updatedAt, id, profileId)
+    .run()
+  return next
 }

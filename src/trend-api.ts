@@ -8,6 +8,9 @@
  *      （POST /analyze、POST /remix、POST /collect-feed），结果如实返回
  *
  * 下载、ASR、OCR、LLM 拆解、二创与热榜/种子账号采集都在本地渲染机上；Worker 只负责接线、存储与门禁。
+ *
+ * S3 一键出片：出图 + 装配在渲染机上跑十几分钟，所以 Worker 只做「受理 + 落库 + 轮询」，
+ * 绝不假装同步出片。渲染机不可达、模块缺失、成片失败都如实回传错误。
  */
 
 import {
@@ -18,32 +21,42 @@ import {
   type ClipEnv,
 } from './clip-api'
 import { installed } from './features'
-import { json, readJson } from './request'
-import { trendEntitlement, trendPlanIdFromSku, type TrendEntitlement } from './trend/plans'
+import { json, jsonHeaders, readJson } from './request'
+import {
+  trendEntitlement,
+  trendPlanIdFromSku,
+  trendRenderGate,
+  type TrendEntitlement,
+} from './trend/plans'
 import { parseTrendAnalysis, type TrendAnalysis } from './trend/schema'
 import { normalizeSourceText } from './trend/source-text'
 import {
   addAccount,
   consumeAnalysisQuota,
+  createJob,
   createProduct,
   currentMonth,
   deleteAccount,
   deleteProduct,
   getAnalysis,
+  getJob,
   getMonthlyUsage,
   getProduct,
   listAccounts,
   listAnalyses,
   listFeed,
+  listJobs,
   listProducts,
   saveAnalysis,
   trendStoreAvailable,
   updateAccount,
   updateAccountSync,
+  updateJob,
   updateProduct,
   upsertFeedItems,
   type TrendFeedFilter,
   type TrendFeedItemInput,
+  type TrendJob,
   type TrendProductInput,
   type TrendSeedAccountInput,
   type TrendStoreEnv,
@@ -63,6 +76,10 @@ export const TREND_AGENT_DOWN_MESSAGE =
 const ANALYZE_TIMEOUT_MS = 10 * 60 * 1000
 const REMIX_TIMEOUT_MS = 3 * 60 * 1000
 const FEED_REFRESH_TIMEOUT_MS = 5 * 60 * 1000
+const PRODUCE_TIMEOUT_MS = 60 * 1000
+const PRODUCE_STATUS_TIMEOUT_MS = 20 * 1000
+const PRODUCE_FILE_TIMEOUT_MS = 5 * 60 * 1000
+const PRODUCE_BODY_LIMIT = 512 * 1024
 const FEED_FILTERS = new Set<TrendFeedFilter>(['all', 'ai_drama', 'commerce', 'short_drama'])
 
 const commerceAccounts = Object.values(
@@ -597,6 +614,383 @@ async function trendRemixHandler(
 }
 
 /* -------------------------------------------------------------------------- */
+/* 一键出片（S3）                                                             */
+/* -------------------------------------------------------------------------- */
+
+function readJobStatus(value: unknown): 'running' | 'completed' | 'failed' | null {
+  return value === 'running' || value === 'completed' || value === 'failed' ? value : null
+}
+
+function readAgentJobId(payload: Record<string, unknown>): string {
+  const raw = payload.jobId
+  return typeof raw === 'string' ? raw.trim().slice(0, 128) : ''
+}
+
+/**
+ * 一键出片：把「二创剧本 + 拆解 + 商品卡」交给渲染机跑出图与装配。
+ *
+ * 出图十几分钟，所以这里只做**受理**：立刻拿到 jobId 就返回，任务在渲染机后台跑，
+ * 前端拿 jobId 轮询 GET /api/trend/jobs/:id。
+ */
+async function trendProduceHandler(
+  request: Request,
+  env: TrendEnv,
+  url: URL,
+): Promise<Response> {
+  if (!sameOrigin(request, url)) return json({ error: 'forbidden' }, 403)
+  const body = await readJson(request, PRODUCE_BODY_LIMIT)
+  const analysisId = typeof body?.analysisId === 'string' ? body.analysisId.trim() : ''
+  const productId = typeof body?.productId === 'string' ? body.productId.trim() : ''
+  if (!validResourceId(analysisId) || !validResourceId(productId)) {
+    return json({ error: 'invalid_request', message: 'analysisId 与 productId 必填。' }, 400)
+  }
+
+  const access = await trendAccess(request, env)
+  const profile = await profileKey(request, env, url)
+  const headers = profile.setCookie ? { 'Set-Cookie': profile.setCookie } : undefined
+
+  // 档位门禁：99 元档只有拆解与二创，出片要 199 元档
+  const gate = trendRenderGate(access)
+  if (!gate.allowed) {
+    return json(
+      {
+        error: gate.error,
+        feature: gate.feature,
+        message: gate.message,
+        entitlement: access,
+      },
+      gate.status,
+      headers,
+    )
+  }
+
+  const storeReady = trendStoreAvailable(env)
+  const [analysisRecord, product] = await Promise.all([
+    storeReady ? getAnalysis(env, profile.key, analysisId) : Promise.resolve(null),
+    storeReady ? getProduct(env, profile.key, productId) : Promise.resolve(null),
+  ])
+  if (!storeReady) {
+    return json(
+      {
+        error: 'd1_not_configured',
+        stored: false,
+        reason: 'd1_not_configured',
+        message: '当前部署未配置数据库，无法读取拆解与商品卡。',
+      },
+      501,
+      headers,
+    )
+  }
+  if (!analysisRecord) return json({ error: 'analysis_not_found', message: '拆解记录不存在。' }, 404, headers)
+  if (analysisRecord.status !== 'completed' || !analysisRecord.analysis) {
+    return json({ error: 'analysis_not_completed', message: '该拆解未成功完成，无法用于出片。' }, 400, headers)
+  }
+  if (!product) return json({ error: 'product_not_found', message: '商品卡不存在。' }, 404, headers)
+
+  const productPayload = {
+    name: product.name,
+    audience: product.audience,
+    feature: product.feature,
+    advantage: product.advantage,
+    benefit: product.benefit,
+    evidence: product.evidence,
+    priceAnchor: product.priceAnchor,
+  }
+
+  const agent = resolveRenderAgentUrl(env, body?.agentUrl)
+
+  // 二创剧本：前端带了就直接用（省一次 LLM），没带就现生成一份
+  let remix: Record<string, unknown> | null = isRecord(body?.remix) ? body.remix : null
+  if (!remix) {
+    try {
+      const response = await agentFetch(
+        `${agent}/remix`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ analysis: analysisRecord.analysis, product: productPayload }),
+        },
+        REMIX_TIMEOUT_MS,
+      )
+      const payload = await readAgentPayload(response)
+      if (!response.ok || agentFailed(payload)) {
+        const detail = readAgentError(payload)
+        const message = response.status === 404
+          ? '本地渲染机尚未支持 /remix，请更新渲染机后重新运行 pnpm run clip:agent。'
+          : `二创剧本生成失败：${detail || '未知错误'}`
+        return json({ error: 'remix_failed', message }, 502, headers)
+      }
+      const candidate = isRecord(payload.remix) ? payload.remix : payload
+      if (!isRecord(candidate)) {
+        return json({ error: 'remix_invalid_result', message: '本地渲染机返回的二创剧本格式不完整。' }, 502, headers)
+      }
+      remix = candidate
+    } catch (error) {
+      if (error instanceof AgentUnreachable) {
+        return json({ error: 'render_agent_unreachable', message: TREND_AGENT_DOWN_MESSAGE }, 503, headers)
+      }
+      return json(
+        { error: 'remix_failed', message: error instanceof Error ? error.message : '二创剧本生成失败。' },
+        502,
+        headers,
+      )
+    }
+  }
+
+  // 受理出片任务（渲染机立刻回 jobId，真正出图在后台跑）
+  let payload: Record<string, unknown>
+  try {
+    const response = await agentFetch(
+      `${agent}/produce`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          remix,
+          analysis: analysisRecord.analysis,
+          product: productPayload,
+        }),
+      },
+      PRODUCE_TIMEOUT_MS,
+    )
+    payload = await readAgentPayload(response)
+    if (!response.ok || agentFailed(payload)) {
+      const detail = readAgentError(payload)
+      const message = response.status === 404
+        ? '本地渲染机尚未支持 /produce，请更新渲染机后重新运行 pnpm run clip:agent。'
+        : `出片任务提交失败：${detail || `HTTP ${response.status}`}`
+      return json({ error: 'produce_failed', message }, 502, headers)
+    }
+  } catch (error) {
+    if (error instanceof AgentUnreachable) {
+      return json({ error: 'render_agent_unreachable', message: TREND_AGENT_DOWN_MESSAGE }, 503, headers)
+    }
+    return json(
+      { error: 'produce_failed', message: error instanceof Error ? error.message : '出片任务提交失败。' },
+      502,
+      headers,
+    )
+  }
+
+  const agentJobId = readAgentJobId(payload)
+  if (!agentJobId) {
+    return json(
+      { error: 'produce_invalid_result', message: '本地渲染机没有返回出片任务号。' },
+      502,
+      headers,
+    )
+  }
+
+  // D1 不可用时如实说没存上 —— 任务仍在渲染机后台跑，前端改用 jobId 轮询
+  if (!storeReady) {
+    return json(
+      {
+        ok: true,
+        jobId: agentJobId,
+        id: null,
+        status: 'running',
+        stored: false,
+        reason: 'd1_not_configured',
+        message: '当前部署未配置数据库，本次出片任务不会保存到历史记录。',
+      },
+      200,
+      headers,
+    )
+  }
+
+  try {
+    const job = await createJob(env, profile.key, {
+      analysisId,
+      productId,
+      jobId: agentJobId,
+      status: 'running',
+      progress: typeof payload.progress === 'string' ? payload.progress : '拆解分镜',
+    })
+    return json(
+      {
+        ok: true,
+        jobId: agentJobId,
+        id: job.id,
+        status: job.status,
+        progress: job.progress,
+        stored: true,
+      },
+      200,
+      headers,
+    )
+  } catch (error) {
+    return json(
+      {
+        ok: true,
+        jobId: agentJobId,
+        id: null,
+        status: 'running',
+        stored: false,
+        reason: 'store_failed',
+        message: error instanceof Error ? error.message : '出片任务保存失败。',
+      },
+      200,
+      headers,
+    )
+  }
+}
+
+/**
+ * 出片任务详情：D1 里的记录 + 渲染机实时状态，并把实时状态回写进 D1。
+ * `:id` 既可以是 D1 任务号，也可以是渲染机 jobId（D1 不可用时前端只能靠后者轮询）。
+ */
+async function trendJobHandler(
+  request: Request,
+  env: TrendEnv,
+  url: URL,
+): Promise<Response> {
+  const rest = url.pathname.slice('/api/trend/jobs/'.length)
+  const [rawId, rawKind] = rest.split('/')
+  const id = rawId ? decodeURIComponent(rawId) : ''
+  const kind = rawKind ? decodeURIComponent(rawKind) : ''
+  if (!validResourceId(id)) return json({ error: 'invalid_request' }, 400)
+  if (rawKind && kind !== 'film' && kind !== 'poster' && kind !== 'zip') {
+    return json({ error: 'invalid_request', message: 'kind 必须是 film | poster | zip。' }, 400)
+  }
+
+  const access = await trendAccess(request, env)
+  const profile = await profileKey(request, env, url)
+  const headers = profile.setCookie ? { 'Set-Cookie': profile.setCookie } : undefined
+  if (!access.allowed) {
+    return json({ error: 'subscription_required', message: access.message, entitlement: access }, 402, headers)
+  }
+
+  const storeReady = trendStoreAvailable(env)
+  const record = storeReady ? await getJob(env, profile.key, id) : null
+  const agentJobId = record?.jobId ?? id
+
+  if (kind) {
+    // 产物代理：只认渲染机 /outputs/ 下的路径
+    const outputs = record && isRecord(record.result) && isRecord(record.result.outputs)
+      ? record.result.outputs
+      : null
+    const entry = outputs && isRecord(outputs[kind]) ? outputs[kind] : null
+    const agentPath = entry && typeof entry.url === 'string' ? entry.url : ''
+    if (!agentPath.startsWith('/outputs/')) {
+      return json({ error: 'output_not_found', message: '成片产物还没生成。' }, 404, headers)
+    }
+    const agent = resolveRenderAgentUrl(env)
+    const init: RequestInit = { method: 'GET' }
+    const range = request.headers.get('range')
+    if (range) init.headers = { Range: range }
+    try {
+      const response = await agentFetch(`${agent}${agentPath}`, init, PRODUCE_FILE_TIMEOUT_MS)
+      if (response.status === 404) {
+        return json({ error: 'output_not_found', message: '成片产物还没生成。' }, 404, headers)
+      }
+      if (!response.ok || !response.body) {
+        return json({ error: 'render_agent_unreachable', message: TREND_AGENT_DOWN_MESSAGE }, 502, headers)
+      }
+      const outHeaders = new Headers(jsonHeaders)
+      const type = response.headers.get('content-type')
+      if (type) outHeaders.set('Content-Type', type)
+      const length = response.headers.get('content-length')
+      if (length) outHeaders.set('Content-Length', length)
+      const contentRange = response.headers.get('content-range')
+      if (contentRange) outHeaders.set('Content-Range', contentRange)
+      outHeaders.set('Accept-Ranges', 'bytes')
+      outHeaders.set('Cache-Control', 'private, no-store')
+      if (kind === 'zip') outHeaders.set('Content-Disposition', 'attachment; filename="trend-produce.zip"')
+      return new Response(response.body, { status: response.status, headers: outHeaders })
+    } catch {
+      return json({ error: 'render_agent_unreachable', message: TREND_AGENT_DOWN_MESSAGE }, 502, headers)
+    }
+  }
+
+  // 查渲染机实时状态
+  const agent = resolveRenderAgentUrl(env)
+  let live: Record<string, unknown> | null = null
+  try {
+    const response = await agentFetch(
+      `${agent}/produce/${encodeURIComponent(agentJobId)}`,
+      { method: 'GET' },
+      PRODUCE_STATUS_TIMEOUT_MS,
+    )
+    const payload = await readAgentPayload(response)
+    live = response.ok
+      ? payload
+      : { status: 'unknown', error: readAgentError(payload) || `HTTP ${response.status}` }
+  } catch (error) {
+    live = {
+      status: 'unknown',
+      error: error instanceof AgentUnreachable ? TREND_AGENT_DOWN_MESSAGE : '渲染机状态查询失败。',
+    }
+  }
+
+  if (!record) {
+    // D1 没这条记录（D1 未配置或记录已丢）—— 如实说没有，但把实时状态给出去
+    return json(
+      {
+        job: null,
+        live,
+        stored: storeReady,
+        ...(!storeReady
+          ? { reason: 'd1_not_configured', message: '当前部署未配置数据库，出片任务不会保存。' }
+          : {}),
+      },
+      200,
+      headers,
+    )
+  }
+
+  // 实时状态回写
+  const liveStatus = readJobStatus(live?.status)
+  const liveProgress = typeof live?.progress === 'string' ? live.progress : ''
+  const liveError = typeof live?.error === 'string' ? live.error : null
+  const hasResult = Boolean(live) && 'result' in (live as Record<string, unknown>)
+  let job: TrendJob = record
+  if (
+    liveStatus &&
+    (liveStatus !== record.status ||
+      liveProgress !== record.progress ||
+      liveError !== record.error ||
+      hasResult)
+  ) {
+    job = (await updateJob(env, profile.key, id, {
+      status: liveStatus,
+      progress: liveProgress,
+      error: liveError,
+      ...(hasResult ? { result: (live as Record<string, unknown>).result ?? null } : {}),
+    })) ?? record
+  }
+
+  return json({ job, live, stored: true }, 200, headers)
+}
+
+/** 当前 profile 的出片任务列表（最近 20 条） */
+async function trendJobsHandler(
+  request: Request,
+  env: TrendEnv,
+  url: URL,
+): Promise<Response> {
+  const access = await trendAccess(request, env)
+  const profile = await profileKey(request, env, url)
+  const headers = profile.setCookie ? { 'Set-Cookie': profile.setCookie } : undefined
+  if (!access.allowed) {
+    return json({ error: 'subscription_required', message: access.message, entitlement: access }, 402, headers)
+  }
+  if (!trendStoreAvailable(env)) {
+    return json(
+      {
+        jobs: [],
+        stored: false,
+        reason: 'd1_not_configured',
+        message: '当前部署未配置数据库，出片任务不会保存。',
+      },
+      200,
+      headers,
+    )
+  }
+  const jobs = await listJobs(env, profile.key, 20)
+  return json({ jobs, stored: true }, 200, headers)
+}
+
+/* -------------------------------------------------------------------------- */
 /* 每日爆款流与种子账号（S2）                                                 */
 /* -------------------------------------------------------------------------- */
 
@@ -950,6 +1344,15 @@ export async function handleTrendApi(
   }
   if (path === '/api/trend/remix' && request.method === 'POST') {
     return trendRemixHandler(request, env, url)
+  }
+  if (path === '/api/trend/produce' && request.method === 'POST') {
+    return trendProduceHandler(request, env, url)
+  }
+  if (path === '/api/trend/jobs' && request.method === 'GET') {
+    return trendJobsHandler(request, env, url)
+  }
+  if (path.startsWith('/api/trend/jobs/')) {
+    return trendJobHandler(request, env, url)
   }
   if (path === '/api/trend/feed' && request.method === 'GET') {
     return trendFeedHandler(request, env, url)

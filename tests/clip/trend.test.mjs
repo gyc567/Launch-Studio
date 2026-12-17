@@ -3,28 +3,38 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { parseTrendAnalysis } from '../../src/trend/schema.ts'
-import { TREND_PLANS, trendEntitlement, trendPlanIdFromSku } from '../../src/trend/plans.ts'
+import {
+  TREND_PLANS,
+  TREND_RENDER_UPGRADE_MESSAGE,
+  trendEntitlement,
+  trendPlanIdFromSku,
+  trendRenderGate,
+} from '../../src/trend/plans.ts'
 import { normalizeSourceText, splitTrendSourceText } from '../../src/trend/source-text.ts'
 import {
   addAccount,
   consumeAnalysisQuota,
+  createJob,
   createProduct,
   currentMonth,
   deleteAccount,
   deleteProduct,
   getAccount,
   getAnalysis,
+  getJob,
   getMonthlyUsage,
   getProduct,
   listAccounts,
   listAnalyses,
   listFeed,
+  listJobs,
   listProducts,
   replaceAccounts,
   saveAnalysis,
   trendStoreAvailable,
   updateAccount,
   updateAccountSync,
+  updateJob,
   updateProduct,
   upsertFeedItems,
 } from '../../src/trend/store.ts'
@@ -196,7 +206,7 @@ test('trendEntitlement：三档套餐价格、额度与功能开关', () => {
   assert.equal(TREND_PLANS.pro.price, 199)
   assert.equal(TREND_PLANS.pro.monthlyAnalyses, 150)
   assert.equal(TREND_PLANS.pro.canRemix, true)
-  assert.equal(TREND_PLANS.pro.canRender, false)
+  assert.equal(TREND_PLANS.pro.canRender, true)
 
   assert.equal(TREND_PLANS.studio.price, 299)
   assert.equal(TREND_PLANS.studio.monthlyAnalyses, 500)
@@ -221,7 +231,7 @@ test('trendEntitlement：commerce 未启用时 demo 放行并默认 pro 权益',
   assert.equal(demo.planId, 'pro')
   assert.equal(demo.monthlyAnalyses, 150)
   assert.equal(demo.canRemix, true)
-  assert.equal(demo.canRender, false)
+  assert.equal(demo.canRender, true)
   assert.equal(demo.plans.length, 3)
 })
 
@@ -276,6 +286,7 @@ test('store：幂等建表（自动建表与 0003 迁移文件可重复执行）
     'starter_trend_accounts',
     'starter_trend_analyses',
     'starter_trend_feed',
+    'starter_trend_jobs',
     'starter_trend_products',
     'starter_trend_usage',
   ])
@@ -645,4 +656,119 @@ test('normalizeSourceText：压空白、去首尾，超长截断且不拦腰砍�
   const tagCut = normalizeSourceText(`${'x'.repeat(600)} #usmile色修牙膏${'y'.repeat(600)}`)
   assert.ok(tagCut.length <= 1000)
   assert.doesNotMatch(tagCut, /#usmile色修牙膏/)
+})
+
+/* -------------------------------------------------------------------------- */
+/* S3 store：一键出片任务                                                     */
+/* -------------------------------------------------------------------------- */
+
+test('store(S3)：出片任务写入、读取、状态回写与身份隔离', async t => {
+  const { env } = memoryEnv(t)
+  const created = await createJob(env, 'owner-1', {
+    analysisId: 'ana-1',
+    productId: 'prod-1',
+    jobId: 'produce-clip-20261217-0001',
+    status: 'running',
+    progress: '拆解分镜',
+  })
+  assert.equal(created.profileId, 'owner-1')
+  assert.equal(created.analysisId, 'ana-1')
+  assert.equal(created.productId, 'prod-1')
+  assert.equal(created.jobId, 'produce-clip-20261217-0001')
+  assert.equal(created.status, 'running')
+  assert.equal(created.progress, '拆解分镜')
+  assert.equal(created.result, null)
+  assert.equal(created.error, null)
+
+  const list = await listJobs(env, 'owner-1')
+  assert.equal(list.length, 1)
+  assert.equal(list[0].id, created.id)
+  assert.equal(list[0].progress, '拆解分镜')
+
+  // 跨身份读不到、列不到
+  assert.equal(await getJob(env, 'owner-2', created.id), null)
+  assert.deepEqual(await listJobs(env, 'owner-2'), [])
+
+  // 回写渲染机实时状态：status / progress / result 都要落库
+  const updated = await updateJob(env, 'owner-1', created.id, {
+    status: 'completed',
+    progress: '出片完成',
+    result: { ok: true, outputs: { film: { url: '/outputs/produce-x/film.mp4' } } },
+  })
+  assert.equal(updated.status, 'completed')
+  assert.equal(updated.progress, '出片完成')
+  assert.equal(updated.result.outputs.film.url, '/outputs/produce-x/film.mp4')
+
+  const reread = await getJob(env, 'owner-1', created.id)
+  assert.equal(reread.status, 'completed')
+  assert.equal(reread.progress, '出片完成')
+  assert.equal(reread.result.outputs.film.url, '/outputs/produce-x/film.mp4')
+
+  // 别人的任务改不动
+  assert.equal(await updateJob(env, 'owner-2', created.id, { status: 'failed' }), null)
+  assert.equal((await getJob(env, 'owner-1', created.id)).status, 'completed')
+
+  // 失败原因如实存下来
+  const failed = await updateJob(env, 'owner-1', created.id, {
+    status: 'failed',
+    error: 'comfyui_not_running: 本机 ComfyUI 未启动',
+  })
+  assert.equal(failed.status, 'failed')
+  assert.match(failed.error, /ComfyUI/)
+  assert.equal((await getJob(env, 'owner-1', created.id)).error, failed.error)
+})
+
+test('store(S3)：无 D1 绑定时读返回空、写抛 d1_not_configured', async () => {
+  assert.deepEqual(await listJobs({}, 'owner-1'), [])
+  assert.equal(await getJob({}, 'owner-1', 'job-1'), null)
+  await assert.rejects(
+    () => createJob({}, 'owner-1', { analysisId: 'a', productId: 'p', jobId: 'j' }),
+    /d1_not_configured/,
+  )
+})
+
+test('store(S3)：0005 迁移文件与自动建表幂等，重复执行不清数据', async t => {
+  const { sqlite, env } = memoryEnv(t)
+  const migration = readFileSync(new URL('../../migrations/0005_trend_jobs.sql', import.meta.url), 'utf8')
+  sqlite.exec(migration)
+  await createJob(env, 'owner-1', { analysisId: 'ana-1', productId: 'prod-1', jobId: 'produce-1' })
+  sqlite.exec(migration)
+  assert.equal((await listJobs(env, 'owner-1')).length, 1)
+})
+
+/* -------------------------------------------------------------------------- */
+/* S3 门禁：99 元档被 403 拦住，199 元档放行                                 */
+/* -------------------------------------------------------------------------- */
+
+test('出片门禁：99 元档（lite）403 plan_upgrade_required，199 元档（pro）放行', () => {
+  const lite = trendEntitlement({ commerceEnabled: true, subscriptionStatus: 'active', planId: 'lite' })
+  assert.equal(lite.canRender, false)
+  const liteGate = trendRenderGate(lite)
+  assert.equal(liteGate.allowed, false)
+  assert.equal(liteGate.status, 403)
+  assert.equal(liteGate.error, 'plan_upgrade_required')
+  assert.equal(liteGate.feature, 'produce')
+  assert.equal(liteGate.message, TREND_RENDER_UPGRADE_MESSAGE)
+  assert.match(liteGate.message, /99 元档只含爆款拆解/)
+
+  const pro = trendEntitlement({ commerceEnabled: true, subscriptionStatus: 'active', planId: 'pro' })
+  assert.equal(pro.canRender, true)
+  const proGate = trendRenderGate(pro)
+  assert.equal(proGate.allowed, true)
+  assert.equal(proGate.status, 200)
+  assert.equal(proGate.error, null)
+
+  const studio = trendEntitlement({ commerceEnabled: true, subscriptionStatus: 'active', planId: 'studio' })
+  assert.equal(trendRenderGate(studio).allowed, true)
+
+  // 未订阅：402 而不是 403 —— 错因要说对
+  const none = trendEntitlement({ commerceEnabled: true, subscriptionStatus: null, planId: 'pro' })
+  const noneGate = trendRenderGate(none)
+  assert.equal(noneGate.allowed, false)
+  assert.equal(noneGate.status, 402)
+  assert.equal(noneGate.error, 'subscription_required')
+
+  // 过期订阅同样锁住
+  const expired = trendEntitlement({ commerceEnabled: true, subscriptionStatus: 'ended', planId: 'pro' })
+  assert.equal(trendRenderGate(expired).allowed, false)
 })

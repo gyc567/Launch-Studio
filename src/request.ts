@@ -4,7 +4,11 @@ export function json(value: unknown, status = 200, headers?: HeadersInit) {
   return Response.json(value, { status, headers: { ...jsonHeaders, ...headers } })
 }
 
-export async function readJson(request: Request) {
+/**
+ * 读 JSON 请求体。默认上限 8KB（普通表单级 payload）。
+ * 需要传大对象（例如出片时把二创剧本一起带上）时显式放宽 maxBytes。
+ */
+export async function readJson(request: Request, maxBytes = 8192) {
   if (!request.headers.get('content-type')?.startsWith('application/json') || !request.body) return null
   const reader = request.body.getReader()
   const decoder = new TextDecoder()
@@ -15,7 +19,7 @@ export async function readJson(request: Request) {
       const { done, value } = await reader.read()
       if (done) break
       total += value.byteLength
-      if (total > 8192) {
+      if (total > maxBytes) {
         await reader.cancel()
         return null
       }

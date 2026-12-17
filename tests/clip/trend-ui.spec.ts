@@ -116,12 +116,21 @@ async function mockTrendApi(page: Page, options: {
   planId?: 'lite' | 'pro' | 'studio' | null
   analyzeStatus?: number
   analyzeBody?: Record<string, unknown>
+  /** POST /api/trend/produce 的失败状态码（默认 200 受理成功） */
+  produceStatus?: number
+  produceBody?: Record<string, unknown>
+  /** 轮询返回的最终状态：running / completed / failed */
+  produceJob?: 'running' | 'completed' | 'failed'
+  /** 失败时后端给的 error（界面必须原样展示） */
+  produceError?: string
 } = {}) {
   const planId = options.planId === undefined ? 'pro' : options.planId
   let saved = false
   const products: Array<Record<string, unknown>> = []
   let lastAnalyzeUrl = ''
   let lastRemixBody: Record<string, unknown> | null = null
+  let lastProduceBody: Record<string, unknown> | null = null
+  let producePolls = 0
 
   await page.route('**/api/trend/**', async (route: Route) => {
     const request = route.request()
@@ -170,12 +179,56 @@ async function mockTrendApi(page: Page, options: {
       lastRemixBody = request.postDataJSON() as Record<string, unknown>
       return json(sampleRemix)
     }
+    if (path === '/api/trend/produce' && request.method() === 'POST') {
+      lastProduceBody = request.postDataJSON() as Record<string, unknown>
+      if (options.produceStatus && options.produceStatus !== 200) {
+        return json(options.produceBody ?? { error: 'produce_failed', message: '出片失败' }, options.produceStatus)
+      }
+      return json({ ok: true, jobId: 'produce-1', id: 'job-1', status: 'running', progress: '拆解分镜', stored: true })
+    }
+    if (path === '/api/trend/jobs' && request.method() === 'GET') {
+      return json({ jobs: [], stored: true })
+    }
+    if (path === '/api/trend/jobs/job-1' && request.method() === 'GET') {
+      producePolls += 1
+      const final = options.produceJob ?? 'completed'
+      // 第一次轮询先给「出图中」，之后才给终态 —— 前端必须能显示阶段进度
+      const status = producePolls <= 1 && final !== 'running' ? 'running' : final
+      const error = status === 'failed'
+        ? (options.produceError ?? 'comfyui_not_running: 本机 ComfyUI 未启动，请先启动 ComfyUI 再出一键出片。')
+        : null
+      const job = {
+        id: 'job-1',
+        jobId: 'produce-1',
+        status,
+        progress: status === 'running' ? '出图 3/12' : status === 'completed' ? '出片完成' : '出片失败',
+        error,
+        result: status === 'completed'
+          ? { ok: true, shots: 12, durationSec: 30, outputs: { film: { url: '/outputs/produce-1/film.mp4' } } }
+          : null,
+        createdAt: 1,
+        updatedAt: 2,
+      }
+      return json({
+        job,
+        live: {
+          jobId: 'produce-1',
+          status: job.status,
+          progress: job.progress,
+          ...(error ? { error } : {}),
+        },
+      })
+    }
+    if (path.startsWith('/api/trend/jobs/job-1/file/')) {
+      return route.fulfill({ status: 200, contentType: 'video/mp4', body: 'fake-mp4' })
+    }
     return json({ error: 'not_found' }, 404)
   })
 
   return {
     analyzedUrl: () => lastAnalyzeUrl,
     remixBody: () => lastRemixBody,
+    produceBody: () => lastProduceBody,
   }
 }
 
@@ -291,6 +344,74 @@ test.describe('爆款拆解 TrendLab（S1 前端）', () => {
     await expect(page.locator('.clip-subscribe')).toContainText('199')
     await expect(page.locator('.clip-subscribe')).toContainText('299')
     await expect(page.getByRole('button', { name: english.trendAnalyzeButton })).toHaveCount(0)
+  })
+
+  test('一键出片：提交 → 阶段进度 → 成片播放与下载', async ({ page }) => {
+    const api = await mockTrendApi(page, { planId: 'pro' })
+    await openTrend(page)
+
+    await page.getByLabel(english.trendLinkLabel).fill('https://v.douyin.com/abc123/')
+    await page.getByRole('button', { name: english.trendAnalyzeButton }).click()
+    await expect(page.getByRole('region', { name: english.trendReport })).toBeVisible()
+
+    await page.getByRole('button', { name: english.trendProductNew }).click()
+    await page.getByLabel(english.trendProductName).fill('活性氧衣物去黄剂')
+    await page.getByRole('button', { name: english.trendProductSave }).click()
+    await expect(page.getByLabel(english.trendProductSelect)).toHaveValue('prod-1')
+
+    await page.getByRole('button', { name: english.trendRemixButton }).click()
+    await expect(page.getByRole('heading', { name: english.trendRemixResult })).toBeVisible()
+
+    // 二创结果区里的「一键出片」
+    const produceButton = page.getByRole('button', { name: english.trendProduceButton })
+    await expect(produceButton).toBeEnabled()
+    await produceButton.click()
+
+    expect(api.produceBody()).toMatchObject({ analysisId: 'ana-1', productId: 'prod-1' })
+    // 阶段进度原样显示
+    await expect(page.getByText('出图 3/12').first()).toBeVisible({ timeout: 10000 })
+    // 轮询拿到终态后展示成片与下载
+    const video = page.locator('.trend-produce-video')
+    await expect(video).toBeVisible({ timeout: 20000 })
+    await expect(video).toHaveAttribute('src', '/api/trend/jobs/job-1/file/film')
+    await expect(page.getByRole('link', { name: english.trendProduceDownload })).toHaveAttribute(
+      'href', '/api/trend/jobs/job-1/file/film')
+    await expect(page.getByRole('link', { name: english.trendProduceDownloadPoster })).toHaveAttribute(
+      'href', '/api/trend/jobs/job-1/file/poster')
+    await expect(page.getByRole('link', { name: english.trendProduceDownloadZip })).toHaveAttribute(
+      'href', '/api/trend/jobs/job-1/file/zip')
+  })
+
+  test('一键出片失败时原样展示后端 error，不假装成功', async ({ page }) => {
+    await mockTrendApi(page, {
+      planId: 'pro',
+      produceJob: 'failed',
+      produceError: 'comfyui_not_running: 本机 ComfyUI 未启动，请先启动 ComfyUI 再出一键出片。',
+    })
+    await openTrend(page)
+
+    await page.getByLabel(english.trendLinkLabel).fill('https://v.douyin.com/abc123/')
+    await page.getByRole('button', { name: english.trendAnalyzeButton }).click()
+    await expect(page.getByRole('region', { name: english.trendReport })).toBeVisible()
+    await page.getByRole('button', { name: english.trendProductNew }).click()
+    await page.getByLabel(english.trendProductName).fill('活性氧衣物去黄剂')
+    await page.getByRole('button', { name: english.trendProductSave }).click()
+    await page.getByRole('button', { name: english.trendRemixButton }).click()
+    await expect(page.getByRole('heading', { name: english.trendRemixResult })).toBeVisible()
+
+    await page.getByRole('button', { name: english.trendProduceButton }).click()
+    await expect(page.getByRole('alert').first()).toContainText(
+      'comfyui_not_running: 本机 ComfyUI 未启动，请先启动 ComfyUI 再出一键出片。',
+      { timeout: 20000 },
+    )
+    await expect(page.locator('.trend-produce-video')).toHaveCount(0)
+  })
+
+  test('拆解版（99 元/月）一键出片按钮禁用并提示升级', async ({ page }) => {
+    await mockTrendApi(page, { planId: 'lite' })
+    await openTrend(page)
+    await expect(page.getByText(english.trendProduceUpgrade)).toBeVisible()
+    await expect(page.getByRole('button', { name: english.trendProduceButton })).toBeDisabled()
   })
 
   test('渲染机不可达时原样展示后端错误，不假装成功', async ({ page }) => {

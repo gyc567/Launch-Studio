@@ -666,6 +666,34 @@ audio { max-width: 100%; }
 .trend-time { font-family: var(--a7s-mono); font-size: 12.5px; color: var(--a7s-ink-muted); }
 .trend-plans { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; width: 100%; }
 
+/* 爆款拆解 · 一键出片（进度条 / 成片播放 / 出片记录） */
+.trend-produce { display: grid; gap: 8px; }
+.trend-produce-panel { display: grid; gap: 10px; }
+.trend-progress { display: grid; gap: 6px; }
+.trend-progress-bar {
+  height: 6px; border-radius: 999px; overflow: hidden;
+  background: var(--a7s-hairline);
+}
+.trend-progress-fill {
+  display: block; width: 38%; height: 100%; border-radius: 999px;
+  background: var(--a7s-seal);
+  animation: trend-progress-slide 1.6s ease-in-out infinite;
+}
+@keyframes trend-progress-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(320%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .trend-progress-fill { animation: none; width: 100%; opacity: 0.6; }
+}
+.trend-produce-result { display: grid; gap: 10px; justify-items: start; }
+.trend-produce-video {
+  width: min(320px, 100%); aspect-ratio: 9 / 16; object-fit: cover;
+  border: 1px solid var(--a7s-hairline); border-radius: 12px; background: var(--a7s-paper);
+}
+.trend-produce-jobs { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.trend-produce-jobs li { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 13.5px; }
+
 /* 爆款拆解 · 情绪曲线（对齐一键剪辑爆点曲线，使用 --a7s-* 令牌适配明暗主题） */
 .trend-curve { margin: 0; }
 .trend-curve-svg {

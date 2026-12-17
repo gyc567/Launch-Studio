@@ -20,11 +20,22 @@ PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 EXTRA_PATHS="/Users/jie/Library/Application Support/Comfy Desktop/instance-model-paths/inst-1795999681265.yaml"
 
 SHOTS=""
+SHOTLIST="${SHOTLIST:-samples/ai-sample/shotlist.json}"
+FRAMES_DIR="${FRAMES_DIR:-samples/ai-sample/frames}"
 if [[ "${1:-}" == "--shots" ]]; then
   SHOTS="${2:-}"
+  shift 2 || true
 else
   SHOTS="$(IFS=,; echo "$*")"
+  shift || true
 fi
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --shotlist) SHOTLIST="$2"; shift 2 ;;
+    --frames) FRAMES_DIR="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
 
 if [[ -z "$SHOTS" ]]; then
   echo "用法: $0 --shots S04,S07" >&2
@@ -72,7 +83,7 @@ fi
 echo "→ ComfyUI 就绪，开始出图：$SHOTS"
 
 cd "$PROJECT_ROOT"
-python3 scripts/gen_local_frames.py --shots "$SHOTS"
+python3 scripts/gen_local_frames.py --shots "$SHOTS" --shotlist "$SHOTLIST" --out "$FRAMES_DIR"
 EXIT=$?
 echo "→ 出图脚本退出码 $EXIT"
 exit "$EXIT"

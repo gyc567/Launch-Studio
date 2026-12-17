@@ -966,7 +966,9 @@ ${JSON.stringify(product, null, 2)}
 1. 保留原爆款的「前3秒钩子类型（${analysis?.hook_3s?.hook_type || '强钩子'}）+ 情绪节奏（intensity 起伏）+ 四拍结构（立靶子 → 假解决 → 真问题 → 落点）+ 逼单逻辑（价格锚点 + 紧迫感 + CTA）」。
 2. 全部替换为新商品：围绕目标人群「${asString(product?.audience, '目标用户')}」重写人设、场景、冲突、台词与画面；严禁残留原视频的商品名、品牌、品类或原台词。
 3. 商品融入：在「假解决」失效后的「真问题」中让「${asString(product?.name, '新产品')}」自然登场并推动反转，体现 FABE（feature → advantage → benefit → evidence），并在「落点」给出可视化证据。
-4. 总时长参考原片（约 ${duration} 秒），台词口语化、有画面感，time_range 格式如 "0.0-5.0s" 且连续覆盖全片。
+4. 台词口语化、有画面感，time_range 格式如 "0.0-5.0s" 且连续覆盖全片。
+5. **总时长按新台词的字数估**（中文口播约每秒 4.5 字），整片控制在 25–45 秒；
+   不要照抄原片时长（原片可能 3 分钟，那是它的长度不是你这版的）。
 5. 合规要求：不使用绝对化用语（如最、第一、百分百、根治）与虚假功效承诺，将合规提示写入 compliance_notes。
 
 【输出要求】
@@ -991,6 +993,26 @@ ${JSON.stringify(product, null, 2)}
 }`;
 }
 
+/**
+ * Re-time a remix script from its own words.
+ * The model happily copies the source video's duration, which turns a 25-second
+ * new script into a 3-minute short. The voiceover is the truth: count it.
+ */
+export function estimateBeatTimings(beats, { charsPerSec = 4.5, minBeatSec = 3 } = {}) {
+  const list = Array.isArray(beats) ? beats : [];
+  let cursor = 0;
+  const timed = list.map((beat) => {
+    const text = asString(beat?.voiceover);
+    const chars = (text.match(/[\u4e00-\u9fff]/g) || []).length + (text.match(/[A-Za-z0-9]+/g) || []).length * 0.5;
+    const seconds = Math.max(minBeatSec, Math.round((chars / charsPerSec + 1.2) * 10) / 10);
+    const start = Math.round(cursor * 10) / 10;
+    const end = Math.round((cursor + seconds) * 10) / 10;
+    cursor = end;
+    return { ...beat, time_range: `${start.toFixed(1)}-${end.toFixed(1)}s` };
+  });
+  return { beats: timed, totalSec: Math.round(cursor * 10) / 10 };
+}
+
 function normalizeRemix(parsed, analysis) {
   const rawClosing = isPlainObject(parsed.closing) ? parsed.closing : {};
   const beats = Array.isArray(parsed.beats) ? parsed.beats.filter(isPlainObject) : [];
@@ -1000,22 +1022,25 @@ function normalizeRemix(parsed, analysis) {
       byRole.set(beat.role, beat);
     }
   }
-  const duration = Number(parsed.total_duration_sec ?? analysis?.video_meta?.duration_sec);
+  // 时间轴以**新台词的字数**为准 —— 模型会照抄原片时长（3 分钟的片子会把 25 秒的新脚本拖成 3 分钟）。
+  const normalizedBeats = PLOT_ROLES.map((role, index) => {
+    const source = byRole.get(role) || beats[index] || {};
+    return {
+      role,
+      time_range: asString(source.time_range),
+      visual: asString(source.visual),
+      voiceover: asString(source.voiceover),
+      product_integration: asString(source.product_integration),
+    };
+  });
+  const timed = estimateBeatTimings(normalizedBeats);
+  const modelDuration = Number(parsed.total_duration_sec);
 
   return {
     title: asString(parsed.title),
     logline: asString(parsed.logline),
-    total_duration_sec: Number.isFinite(duration) && duration > 0 ? duration : 30,
-    beats: PLOT_ROLES.map((role, index) => {
-      const source = byRole.get(role) || beats[index] || {};
-      return {
-        role,
-        time_range: asString(source.time_range),
-        visual: asString(source.visual),
-        voiceover: asString(source.voiceover),
-        product_integration: asString(source.product_integration),
-      };
-    }),
+    total_duration_sec: timed.totalSec > 0 ? timed.totalSec : (Number.isFinite(modelDuration) && modelDuration > 0 ? modelDuration : 30),
+    beats: timed.beats,
     closing: {
       price_anchor: asString(rawClosing.price_anchor),
       urgency: asString(rawClosing.urgency),

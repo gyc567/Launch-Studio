@@ -64,6 +64,27 @@ interface ProductDraft {
   priceAnchor: string
 }
 
+/** 渲染机回传的出片产物 */
+interface ProduceResult {
+  filmPath?: string | null
+  posterPath?: string | null
+  zipPath?: string | null
+  shots?: number | null
+  durationSec?: number | null
+  outputs?: Record<string, { name?: string; url?: string }>
+}
+
+/** 一键出片任务（running / completed / failed） */
+interface ProduceJob {
+  id: string
+  jobId: string
+  status: 'running' | 'completed' | 'failed'
+  progress: string
+  error: string | null
+  result: ProduceResult | null
+  createdAt: number
+}
+
 const EMPTY_DRAFT: ProductDraft = {
   name: '',
   audience: '',
@@ -78,7 +99,7 @@ const LOCAL_PRODUCTS_KEY = 'trend-products'
 const HIGH_RISK_PATTERN =
   /绝对化|极限词|最好|最快|最强|最低|第一|百分百|100%|根治|治愈|包治|无效退款|国家级|顶级|全网最低|guarantee|cure|#1|\bbest\b/i
 
-type BusyKind = 'analyze' | 'product' | 'delete' | 'remix' | null
+type BusyKind = 'analyze' | 'product' | 'delete' | 'remix' | 'produce' | null
 type TrendTab = 'feed' | 'analyze'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -125,6 +146,25 @@ function normalizeRemix(raw: unknown): RemixScript {
       cta: readText(closing.cta),
     },
     compliance_notes: readTextList(root.compliance_notes),
+  }
+}
+
+/** 后端出片任务记录 → 界面用的结构 */
+function normalizeProduceJob(raw: Record<string, unknown>): ProduceJob {
+  const result = isRecord(raw.result) ? raw.result as unknown as ProduceResult : null
+  const status = raw.status === 'completed'
+    ? 'completed' as const
+    : raw.status === 'failed'
+      ? 'failed' as const
+      : 'running' as const
+  return {
+    id: readText(raw.id),
+    jobId: readText(raw.jobId),
+    status,
+    progress: readText(raw.progress),
+    error: typeof raw.error === 'string' ? raw.error : null,
+    result,
+    createdAt: Number(raw.createdAt) || 0,
   }
 }
 
@@ -273,6 +313,48 @@ function formatRemixText(remix: RemixScript, text: Messages): string {
 }
 
 /**
+ * 出片面板：进度条 + 阶段文字，完成后给出成片播放与下载。
+ * 失败时原样展示后端给的 error —— 不假装成功。
+ */
+function TrendProducePanel({ job, text }: { job: ProduceJob; text: Messages }) {
+  const base = `/api/trend/jobs/${encodeURIComponent(job.id)}`
+  const running = job.status === 'running'
+  const failed = job.status === 'failed'
+  return <div className="trend-produce-panel">
+    <div className="panel-heading">
+      <h3>{text.trendProduceTitle}</h3>
+      <span className="trend-hint">
+        {job.status === 'completed' ? text.trendProduceCompleted
+          : failed ? text.trendProduceFailed
+            : text.trendProduceRunning}
+      </span>
+    </div>
+    {running && <div className="trend-progress" role="status">
+      <div className="trend-progress-bar"><span className="trend-progress-fill" /></div>
+      <p className="trend-hint">{job.progress || text.trendProduceRunning}</p>
+    </div>}
+    {failed && <p role="alert" className="error">{job.error || text.trendProduceFailed}</p>}
+    {job.status === 'completed' && <div className="trend-produce-result">
+      <video className="trend-produce-video" controls preload="metadata" src={`${base}/file/film`} />
+      <div className="trend-actions">
+        <a className="text-button" href={`${base}/file/film`} download>
+          <Icon name="download" />{text.trendProduceDownload}
+        </a>
+        <a className="text-button" href={`${base}/file/poster`} download>
+          <Icon name="image" />{text.trendProduceDownloadPoster}
+        </a>
+        <a className="text-button" href={`${base}/file/zip`} download>
+          <Icon name="download" />{text.trendProduceDownloadZip}
+        </a>
+      </div>
+      {job.result?.durationSec ? <p className="trend-hint">
+        {text.clipDuration} · {job.result.durationSec}s
+      </p> : null}
+    </div>}
+  </div>
+}
+
+/**
  * 爆款拆解 TrendLab（S1 投喂拆解 + S2 每日爆款流）。
  *
  * 只做界面与交互：每日爆款、拆解、商品卡存储、二创全部走 /api/trend/*。
@@ -294,6 +376,9 @@ export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }
   const [draft, setDraft] = useState<ProductDraft>(EMPTY_DRAFT)
   const [showProductForm, setShowProductForm] = useState(false)
   const [remix, setRemix] = useState<RemixScript | null>(null)
+  const [produceJob, setProduceJob] = useState<ProduceJob | null>(null)
+  const [produceJobs, setProduceJobs] = useState<ProduceJob[]>([])
+  const [produceError, setProduceError] = useState<string | null>(null)
   const [busy, setBusy] = useState<BusyKind>(null)
   const [loadingHistoryId, setLoadingHistoryId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -399,6 +484,17 @@ export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }
     setHistory([...sessionItems, ...remote])
   }, [])
 
+  /** 出片任务列表（最近 20 条） */
+  const loadProduceJobs = useCallback(async () => {
+    const response = await fetch('/api/trend/jobs')
+    const data: unknown = await response.json().catch(() => null)
+    if (!response.ok || !isRecord(data)) return
+    const list = Array.isArray(data.jobs)
+      ? data.jobs.filter(isRecord).map(item => normalizeProduceJob(item))
+      : []
+    setProduceJobs(list)
+  }, [])
+
   const loadProducts = useCallback(async () => {
     const response = await fetch('/api/trend/products')
     const data: unknown = await response.json().catch(() => null)
@@ -428,7 +524,7 @@ export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }
 
   useEffect(() => {
     let active = true
-    Promise.allSettled([loadGate(), loadHistory(), loadProducts()]).then(results => {
+    Promise.allSettled([loadGate(), loadHistory(), loadProducts(), loadProduceJobs()]).then(results => {
       if (!active) return
       const rejected = results.find(result => result.status === 'rejected')
       if (rejected?.status === 'rejected') {
@@ -437,7 +533,7 @@ export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }
       }
     })
     return () => { active = false }
-  }, [loadGate, loadHistory, loadProducts])
+  }, [loadGate, loadHistory, loadProducts, loadProduceJobs])
 
   async function analyze(event: FormEvent) {
     event.preventDefault()
@@ -643,6 +739,44 @@ export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }
     }
   }
 
+  /**
+   * 一键出片：提交任务后交给轮询。
+   * 出图 + 装配要十几分钟，所以这里只负责「提交 + 显示阶段」，不假装同步出片。
+   */
+  async function startProduce() {
+    if (busy || locked || !gate?.canRender || !current?.id || !productId) return
+    setBusy('produce')
+    setError(null)
+    setProduceError(null)
+    try {
+      const data = await post('/api/trend/produce', {
+        analysisId: current.id,
+        productId,
+        ...(remix ? { remix } : {}),
+      })
+      const id = readText(data.id) || readText(data.jobId)
+      if (!id) throw new Error('failed')
+      setProduceJob({
+        id,
+        jobId: readText(data.jobId),
+        status: 'running',
+        progress: readText(data.progress) || text.trendProduceStarting,
+        error: null,
+        result: null,
+        createdAt: Date.now(),
+      })
+      void loadProduceJobs()
+    } catch (failure) {
+      const reason = failure instanceof Error && failure.message !== 'failed'
+        ? failure.message
+        : text.trendFailed
+      setProduceError(reason)
+      setError(reason)
+    } finally {
+      setBusy(null)
+    }
+  }
+
   async function copyRemix() {
     if (!remix) return
     try {
@@ -656,6 +790,48 @@ export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }
   function updateDraft(field: keyof ProductDraft, value: string) {
     setDraft(prev => ({ ...prev, [field]: value }))
   }
+
+  /**
+   * 出片轮询：每 5 秒问一次后端，后端再去渲染机取实时状态并回写。
+   * 失败就把后端给的 error 原样透出，不假装成功。
+   */
+  useEffect(() => {
+    const id = produceJob?.id
+    if (!id || produceJob?.status !== 'running') return
+    let cancelled = false
+    const tick = async () => {
+      try {
+        const response = await fetch(`/api/trend/jobs/${encodeURIComponent(id)}`)
+        const data: unknown = await response.json().catch(() => null)
+        if (cancelled) return
+        if (!response.ok || !isRecord(data)) {
+          throw new Error(readText(isRecord(data) ? data.message : '') || 'failed')
+        }
+        const stored = isRecord(data.job) ? data.job : null
+        const live = isRecord(data.live) ? data.live : null
+        const source = stored ?? live
+        if (!source) return
+        const next = normalizeProduceJob(source)
+        setProduceJob(prev => (prev
+          ? { ...next, id: prev.id, jobId: prev.jobId || next.jobId }
+          : next))
+        if (next.status === 'failed') {
+          setProduceError(next.error || text.trendProduceFailed)
+        }
+        if (next.status === 'completed') {
+          void loadProduceJobs()
+        }
+      } catch (failure) {
+        if (cancelled) return
+        setProduceError(failure instanceof Error && failure.message !== 'failed'
+          ? failure.message
+          : text.trendFailed)
+      }
+    }
+    void tick()
+    const timer = setInterval(() => { void tick() }, 5000)
+    return () => { cancelled = true; clearInterval(timer) }
+  }, [produceJob?.id, produceJob?.status, loadProduceJobs, text.trendProduceFailed, text.trendFailed])
 
   const errorMessage = error === 'invalidUrl'
     ? text.trendInvalidUrl
@@ -1060,7 +1236,61 @@ export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }
           </li>)}
         </ul>
       </div>}
+
+      <div className="trend-produce">
+        <div className="panel-heading">
+          <h3>{text.trendProduceTitle}</h3>
+        </div>
+        <div className="trend-actions">
+          <button type="button" className="primary" aria-busy={busy === 'produce'}
+            disabled={busyAny || !allowed || !gate?.canRender || !remix || !current?.id || !productId}
+            onClick={startProduce}>
+            {busy === 'produce' ? text.trendProduceBusy : text.trendProduceButton}<Icon name="video" />
+          </button>
+          {gate && !gate.canRender && <p className="trend-hint">{text.trendProduceUpgrade}</p>}
+          {gate?.canRender && !remix && <p className="trend-hint">{text.trendProduceNeedRemix}</p>}
+        </div>
+        <p className="trend-hint">{text.trendProduceHint}</p>
+      </div>
     </section>}
+
+    <section className="trend-section" aria-labelledby="trend-produce-title">
+      <div className="panel-heading">
+        <h2 id="trend-produce-title">{text.trendProduceTitle}</h2>
+      </div>
+      {/* 还没二创时按钮在这里；有二创结果时按钮在二创结果区，避免同屏两个 */}
+      {!remix && <div className="trend-produce">
+        <div className="trend-actions">
+          <button type="button" className="primary" aria-busy={busy === 'produce'}
+            disabled={busyAny || !allowed || !gate?.canRender || !current?.id || !productId}
+            onClick={startProduce}>
+            {busy === 'produce' ? text.trendProduceBusy : text.trendProduceButton}<Icon name="video" />
+          </button>
+          {gate && !gate.canRender && <p className="trend-hint">{text.trendProduceUpgrade}</p>}
+          {gate?.canRender && !current?.id && <p className="trend-hint">{text.trendProduceNeedRemix}</p>}
+        </div>
+        <p className="trend-hint">{text.trendProduceHint}</p>
+      </div>}
+      {/* 任务自身的错误由面板展示，这里只报「连任务都没建起来」的错，避免同屏重复 */}
+      {produceError && !produceJob && <p role="alert" className="error">{produceError}</p>}
+      {produceJob && <TrendProducePanel job={produceJob} text={text} />}
+      <div className="panel-heading">
+        <h3>{text.trendProduceJobs}</h3>
+      </div>
+      {produceJobs.length === 0
+        ? <p className="trend-hint">{text.trendProduceJobsEmpty}</p>
+        : <ul className="trend-produce-jobs">
+          {produceJobs.map(job => <li key={job.id}>
+            <span className={`trend-tag ${job.status === 'failed' ? 'trend-tag-danger'
+              : job.status === 'completed' ? 'trend-tag-accent' : ''}`}>
+              {job.status === 'completed' ? text.trendProduceCompleted
+                : job.status === 'failed' ? text.trendProduceFailed : text.trendProduceRunning}
+            </span>
+            <span>{job.progress || job.jobId}</span>
+            {job.error && <span className="trend-hint">{job.error}</span>}
+          </li>)}
+        </ul>}
+    </section>
     </div>}
   </div>
 }

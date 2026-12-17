@@ -431,7 +431,15 @@ async function testAnalyzeAndRemixMock() {
       assert.match(remixCall.prompt, /一杯奶茶钱 19\.9 元拍一发三/);
       assert.match(remixCall.prompt, /立靶子 → 假解决 → 真问题 → 落点/);
       assert.equal(remix.title, '白衬衫领口发黄别扔');
-      assert.equal(remix.total_duration_sec, 30);
+      // 总时长按**新台词字数**估（不是照抄原片时长）—— 25 秒的新脚本不该被拖成 3 分钟
+      assert.ok(remix.total_duration_sec > 0 && remix.total_duration_sec < 30, `总时长不合理: ${remix.total_duration_sec}`);
+      // 四拍时间轴必须首尾相接覆盖全片
+      const ranges = remix.beats.map((b) => b.time_range.match(/([\d.]+)-([\d.]+)/)).filter(Boolean);
+      assert.equal(ranges.length, 4, '每拍都要有时间轴');
+      assert.ok(Math.abs(Number(ranges[0][1])) < 0.01, '第一拍必须从 0 开始');
+      for (let i = 1; i < ranges.length; i += 1) {
+        assert.ok(Math.abs(Number(ranges[i][1]) - Number(ranges[i - 1][2])) < 0.01, `第 ${i + 1} 拍没有接上上一拍`);
+      }
       assert.deepEqual(remix.beats.map((b) => b.role), ['立靶子', '假解决', '真问题', '落点']);
       assert.equal(remix.closing.price_anchor, '一杯奶茶钱');
       assert.equal(remix.compliance_notes.length, 1);

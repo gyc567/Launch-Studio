@@ -2,7 +2,7 @@
  * 爆款拆解 TrendLab · 三档订阅套餐与门禁。
  *
  *   lite    99 元/月：30 条/月拆解，仅结构化拆解报告
- *   pro    199 元/月：150 条/月拆解 + 商品卡（FABE）+ 一键二创剧本（主推）
+ *   pro    199 元/月：150 条/月拆解 + 商品卡（FABE）+ 一键二创剧本 + 一键出片（主推）
  *   studio 299 元/月：500 条/月拆解 + 二创剧本一键进一键剪辑 / AI 出片
  *
  * 与 clipEntitlement 同一口径：commerce 未启用时走本地演示模式（默认 pro 权益放行）；
@@ -50,11 +50,12 @@ export const TREND_PLANS: Record<TrendPlanId, TrendPlan> = {
     period: 'month',
     monthlyAnalyses: 150,
     canRemix: true,
-    canRender: false,
+    canRender: true,
     features: [
       '拆解版全部能力（150 条/月）',
       '自定义商品卡（FABE）',
       '结合商品卡一键二创剧本 / 分镜',
+      '二创剧本一键出片（成片 / 封面 / 素材包）',
     ],
   },
   studio: {
@@ -177,4 +178,52 @@ export function trendEntitlement(input: TrendEntitlementInput): TrendEntitlement
     canRender: false,
     plans: TREND_PLAN_LIST,
   }
+}
+
+/* -------------------------------------------------------------------------- */
+/* 一键出片门禁                                                               */
+/* -------------------------------------------------------------------------- */
+
+/** 99 元档的出片拦截提示 —— 说清差在哪一档 */
+export const TREND_RENDER_UPGRADE_MESSAGE =
+  '99 元档只含爆款拆解（每月 30 条）；二创与一键出片在 199 元档。'
+
+export interface TrendRenderGate {
+  /** 是否放行出片 */
+  allowed: boolean
+  /** HTTP 状态码：放行 200、未订阅 402、档位不够 403 */
+  status: 200 | 402 | 403
+  /** 机器可读原因 */
+  error: 'subscription_required' | 'plan_upgrade_required' | null
+  /** 给用户看的话（放行时为空串） */
+  message: string
+  /** 命中的功能位 */
+  feature: 'produce'
+}
+
+/**
+ * 出片门禁：先看订阅，再看档位。
+ * 99 元档（lite）只有拆解 —— 撞到 403 plan_upgrade_required；
+ * 199 元档（pro）与 299 元档（studio）都放行。
+ */
+export function trendRenderGate(entitlement: TrendEntitlement): TrendRenderGate {
+  if (!entitlement.allowed) {
+    return {
+      allowed: false,
+      status: 402,
+      error: 'subscription_required',
+      message: entitlement.message,
+      feature: 'produce',
+    }
+  }
+  if (!entitlement.canRender) {
+    return {
+      allowed: false,
+      status: 403,
+      error: 'plan_upgrade_required',
+      message: TREND_RENDER_UPGRADE_MESSAGE,
+      feature: 'produce',
+    }
+  }
+  return { allowed: true, status: 200, error: null, message: '', feature: 'produce' }
 }

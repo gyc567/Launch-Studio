@@ -85,7 +85,9 @@ def main() -> int:
         print("❌ ComfyUI 没起来（http://127.0.0.1:8188）", file=sys.stderr)
         return 1
 
-    shots = sorted(shotlist["shots"], key=lambda s: s["start"])
+    # ⚠️ 必须按**数值**排序：start 在 shotlist 里是字符串（"9.00" / "24.00"），
+    # 字符串排序会把 "24.00" 排到 "4.00" 前面，出图顺序整个乱掉。
+    shots = sorted(shotlist["shots"], key=lambda s: float(s["start"]))
     if args.shots:
         wanted = {s.strip() for s in args.shots.split(",")}
         shots = [s for s in shots if s["id"] in wanted]

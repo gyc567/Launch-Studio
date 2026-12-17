@@ -9,6 +9,8 @@
  *   POST /analyze             -> { url } -> { ok, analysis } (viral video teardown)
  *   POST /remix               -> { analysis, product } -> { ok, remix } (remix script)
  *   POST /collect-feed        -> { accounts?, dailyHotBase?, limit? } -> { ok, sources, items }
+ *   POST /produce             -> { remix, analysis, product } -> { ok, jobId } (async, S3 一键出片)
+ *   GET  /produce/:jobId      -> { jobId, status, progress, result?, error? }
  *
  * Node built-ins only, no npm dependencies.  The machine has no libass and no
  * drawtext, so every piece of text is rasterised by scripts/render_worker.py
@@ -1565,6 +1567,183 @@ async function readBody(req, limit = 4 * 1024 * 1024) {
 }
 
 /* -------------------------------------------------------------------------- */
+/* produce (TrendLab 一键出片)                                                */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * 出片任务：出图 + 装配要十几分钟，**绝不能同步阻塞**。
+ * POST /produce 立刻返回 jobId，任务在后台跑，GET /produce/:jobId 查实时状态。
+ */
+const PRODUCE_MODULE = './produce_from_remix.mjs';
+const PRODUCE_IMAGE_RE = /\.(png|jpe?g|webp)$/i;
+const produceJobs = new Map();
+const produceJobOrder = [];
+
+function rememberProduceJob(jobId, job) {
+  produceJobs.set(jobId, job);
+  produceJobOrder.push(jobId);
+  while (produceJobOrder.length > 100) {
+    const dropped = produceJobOrder.shift();
+    if (dropped !== jobId) produceJobs.delete(dropped);
+  }
+}
+
+function setProduceProgress(job, progress) {
+  if (typeof progress !== 'string') return;
+  const text = progress.trim().slice(0, 200);
+  if (!text) return;
+  job.progress = text;
+  job.updatedAt = Date.now();
+}
+
+/** produceFromRemix 的 onProgress 可能给字符串，也可能给 { stage, done, total } */
+function normalizeProduceProgress(value) {
+  if (typeof value === 'string') return value.trim();
+  if (!value || typeof value !== 'object') return '';
+  const label = (typeof value.progress === 'string' && value.progress.trim())
+    || (typeof value.stage === 'string' && value.stage.trim());
+  const done = Number(value.done ?? value.current ?? value.index);
+  const total = Number(value.total ?? value.count);
+  if (label && Number.isFinite(done) && Number.isFinite(total) && total > 0) {
+    return `${label} ${Math.min(total, Math.max(0, Math.round(done)))}/${Math.round(total)}`;
+  }
+  return label;
+}
+
+function countProduceFrames(dir) {
+  try {
+    let total = 0;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        total += countProduceFrames(path.join(dir, entry.name));
+        continue;
+      }
+      if (PRODUCE_IMAGE_RE.test(entry.name)) total += 1;
+    }
+    return total;
+  } catch {
+    return 0;
+  }
+}
+
+/** 分镜表里的总镜数（如果流水线把 shotlist 写进了工作目录） */
+function readProduceShotTotal(dir) {
+  for (const name of ['shotlist.json', 'shotlist_expanded.json', 'shots.json']) {
+    try {
+      const raw = fs.readFileSync(path.join(dir, name), 'utf8');
+      const parsed = JSON.parse(raw);
+      const shots = Array.isArray(parsed) ? parsed : parsed?.shots;
+      if (Array.isArray(shots) && shots.length) return shots.length;
+    } catch {
+      // 没有就算了，进度只报已出的帧数
+    }
+  }
+  return 0;
+}
+
+/** 没有 onProgress 回调时的兜底：数工作目录里的图片，报告「出图 N/M」 */
+function watchProduceFrames(job, workDir) {
+  const timer = setInterval(() => {
+    if (job.status !== 'running') return;
+    const frames = countProduceFrames(workDir);
+    if (!frames || frames === job.frames) return;
+    job.frames = frames;
+    const total = readProduceShotTotal(workDir);
+    setProduceProgress(job, total ? `出图 ${frames}/${total}` : `出图 ${frames} 帧`);
+  }, 2000);
+  if (typeof timer.unref === 'function') timer.unref();
+  return timer;
+}
+
+/** 产物在输出根目录内才给 URL（绝不把目录外的路径暴露出去） */
+function produceOutputUrl(file) {
+  if (typeof file !== 'string' || !file.trim()) return null;
+  const full = path.resolve(file);
+  const root = path.resolve(OUTPUT_ROOT);
+  if (full !== root && !full.startsWith(root + path.sep)) return null;
+  const relative = path.relative(root, full).split(path.sep).join('/');
+  return relative ? `/outputs/${relative}` : null;
+}
+
+function buildProduceResult(job, raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const filmPath = typeof source.filmPath === 'string' ? source.filmPath : null;
+  const posterPath = typeof source.posterPath === 'string' ? source.posterPath : null;
+  const zipPath = typeof source.zipPath === 'string' ? source.zipPath : null;
+  const outputs = {};
+  for (const [key, file] of [['film', filmPath], ['poster', posterPath], ['zip', zipPath]]) {
+    const url = produceOutputUrl(file);
+    if (url) outputs[key] = { name: path.basename(file), url };
+  }
+  return {
+    ok: true,
+    workDir: typeof source.workDir === 'string' ? source.workDir : job.workDir,
+    filmPath,
+    posterPath,
+    zipPath,
+    shots: source.shots ?? null,
+    durationSec: source.durationSec ?? null,
+    outputs,
+  };
+}
+
+/**
+ * 失败必须带明确原因 —— ComfyUI 没起、帧缺失、装配失败，各说各的。
+ * 绝不吞掉原始报错。
+ */
+function describeProduceError(error) {
+  const raw = String(error?.message || error || 'produce_failed').trim() || 'produce_failed';
+  if (/ERR_MODULE_NOT_FOUND|Cannot find module|ERR_MODULE_NOT_IMPORTED/i.test(raw)) {
+    return `produce_module_missing: 出片模块尚未落盘（${raw}）。`;
+  }
+  if (/comfy/i.test(raw) && /(ECONNREFUSED|fetch failed|未启动|not running|unavailable|timeout|down)/i.test(raw)) {
+    return `comfyui_not_running: 本机 ComfyUI 未启动（${raw}）。请先启动 ComfyUI 再出一键出片。`;
+  }
+  if (/missing_frames|frames?_missing/i.test(raw) || /(frame|帧).{0,12}(missing|缺少|缺失|找不到|not found)/i.test(raw)) {
+    return `frames_missing: 出图帧缺失（${raw}）。`;
+  }
+  if (/(assemble|装配|ffmpeg|mux|make_sample|render_video)/i.test(raw)) {
+    return `assemble_failed: 装配成片失败（${raw}）。`;
+  }
+  return raw;
+}
+
+async function loadProduceModule() {
+  const module = await import(PRODUCE_MODULE);
+  if (typeof module?.produceFromRemix !== 'function') {
+    throw new Error('produce_module_missing: scripts/produce_from_remix.mjs 未导出 produceFromRemix');
+  }
+  return module;
+}
+
+async function runProduceJob(job, payload, produceModule) {
+  const watcher = watchProduceFrames(job, payload.workDir);
+  try {
+    const raw = await produceModule.produceFromRemix({
+      remix: payload.remix,
+      analysis: payload.analysis,
+      product: payload.product,
+      workDir: payload.workDir,
+      onProgress: (value) => setProduceProgress(job, normalizeProduceProgress(value)),
+    });
+    if (!raw || typeof raw !== 'object' || raw.ok === false) {
+      throw new Error(String(raw?.error || 'produce_failed: 出片流程返回失败'));
+    }
+    job.result = buildProduceResult(job, raw);
+    job.status = 'completed';
+    job.progress = '出片完成';
+    job.updatedAt = Date.now();
+  } catch (error) {
+    job.status = 'failed';
+    job.error = describeProduceError(error);
+    job.progress = '出片失败';
+    job.updatedAt = Date.now();
+  } finally {
+    clearInterval(watcher);
+  }
+}
+
+/* -------------------------------------------------------------------------- */
 /* routes                                                                      */
 /* -------------------------------------------------------------------------- */
 
@@ -1742,6 +1921,87 @@ function handleJob(res, jobId) {
   sendJson(res, 200, result);
 }
 
+async function handleProduce(req, res) {
+  const text = await readBody(req);
+  let raw = {};
+  if (text.trim()) {
+    try {
+      raw = JSON.parse(text);
+    } catch (error) {
+      sendJson(res, 400, { ok: false, error: `invalid_json: ${error.message}` });
+      return;
+    }
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    sendJson(res, 400, { ok: false, error: 'invalid_body: 请求体必须是 JSON 对象' });
+    return;
+  }
+  for (const key of ['remix', 'analysis', 'product']) {
+    const value = raw[key];
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      sendJson(res, 400, { ok: false, error: `${key}_object_required: ${key} 必须是对象` });
+      return;
+    }
+  }
+
+  // 出片模块可能还没落盘 —— 先探一次，缺了就明确报错，不假装受理
+  let produceModule;
+  try {
+    produceModule = await loadProduceModule();
+  } catch (error) {
+    const message = describeProduceError(error);
+    sendJson(res, 503, { ok: false, error: 'produce_module_missing', message });
+    return;
+  }
+
+  const jobId = `produce-${makeJobId()}`;
+  // 工作目录默认放在渲染机输出根目录下（客户端只能指定根目录内的子目录）
+  let workDir = path.join(OUTPUT_ROOT, jobId);
+  if (typeof raw.workDir === 'string' && raw.workDir.trim()) {
+    const requested = path.resolve(raw.workDir.trim());
+    const root = path.resolve(OUTPUT_ROOT);
+    if (requested !== root && requested.startsWith(root + path.sep)) workDir = requested;
+  }
+
+  const job = {
+    jobId,
+    status: 'running',
+    progress: '拆解分镜',
+    result: null,
+    error: null,
+    workDir,
+    frames: 0,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  rememberProduceJob(jobId, job);
+  // 让 /outputs/<jobId>/<file> 能定位到这批产物
+  jobOrder.push(jobId);
+
+  // 先回执，再干活 —— 出图十几分钟，不能占着连接
+  sendJson(res, 200, { ok: true, jobId, status: job.status, progress: job.progress });
+  void runProduceJob(
+    job,
+    { remix: raw.remix, analysis: raw.analysis, product: raw.product, workDir },
+    produceModule,
+  );
+}
+
+function handleProduceJob(res, jobId) {
+  const job = produceJobs.get(jobId);
+  if (!job) {
+    sendJson(res, 404, { jobId, status: 'unknown', error: 'produce_job_not_found' });
+    return;
+  }
+  sendJson(res, 200, {
+    jobId: job.jobId,
+    status: job.status,
+    progress: job.progress,
+    ...(job.result ? { result: job.result } : {}),
+    ...(job.error ? { error: job.error } : {}),
+  });
+}
+
 function handleOutputs(req, res, relative) {
   const parts = relative.split('/');
   let root = null;
@@ -1810,6 +2070,14 @@ const server = http.createServer(async (req, res) => {
       await handleCollectFeed(req, res);
       return;
     }
+    if (req.method === 'POST' && pathname === '/produce') {
+      await handleProduce(req, res);
+      return;
+    }
+    if (req.method === 'GET' && pathname.startsWith('/produce/')) {
+      handleProduceJob(res, decodeURIComponent(pathname.slice('/produce/'.length)));
+      return;
+    }
     if (req.method === 'GET' && pathname.startsWith('/jobs/')) {
       handleJob(res, decodeURIComponent(pathname.slice('/jobs/'.length)));
       return;
@@ -1831,6 +2099,8 @@ const server = http.createServer(async (req, res) => {
           'POST /analyze',
           'POST /remix',
           'POST /collect-feed',
+          'POST /produce',
+          'GET /produce/:jobId',
         ],
         outputRoot: OUTPUT_ROOT,
       });
