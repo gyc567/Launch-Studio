@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# 在一个 shell 生命周期内跑完「起 ComfyUI → 本机出图 → 关 ComfyUI」。
+#
+# 为什么要这样写：
+#   ComfyUI 是本项目的**辅助进程**，不是常驻服务。之前把它单独放后台跑，
+#   结果跑图的 shell 到时被 SIGTERM 时，连带把 ComfyUI 一起带走，
+#   下一个批次直接 "Connection refused"。起停绑在同一个 shell 里就没有这个耦合。
+#
+# 用法：
+#   scripts/run_comfy_batch.sh S04 S07 S08
+#   scripts/run_comfy_batch.sh --shots S04,S07,S08
+#
+# 退出码：出图脚本的退出码（0 = 全部镜头成功）。
+
+set -uo pipefail
+
+COMFY_ROOT="/Users/jie/ComfyUI-Installs/ComfyUI/ComfyUI"
+COMFY_LOG="${COMFY_LOG:-/tmp/comfy-batch.log}"
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+EXTRA_PATHS="/Users/jie/Library/Application Support/Comfy Desktop/instance-model-paths/inst-1795999681265.yaml"
+
+SHOTS=""
+if [[ "${1:-}" == "--shots" ]]; then
+  SHOTS="${2:-}"
+else
+  SHOTS="$(IFS=,; echo "$*")"
+fi
+
+if [[ -z "$SHOTS" ]]; then
+  echo "用法: $0 --shots S04,S07" >&2
+  exit 64
+fi
+
+cleanup() {
+  if [[ -n "${COMFY_PID:-}" ]] && kill -0 "$COMFY_PID" 2>/dev/null; then
+    echo "→ 关闭 ComfyUI (pid $COMFY_PID)"
+    kill "$COMFY_PID" 2>/dev/null || true
+    wait "$COMFY_PID" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT INT TERM
+
+cd "$COMFY_ROOT"
+./.venv/bin/python3 -s main.py \
+  --enable-assets \
+  --enable-manager \
+  --extra-model-paths-config "$EXTRA_PATHS" \
+  --input-directory /Users/jie/ComfyUI-Shared/input \
+  --output-directory /Users/jie/ComfyUI-Shared/output \
+  > "$COMFY_LOG" 2>&1 &
+COMFY_PID=$!
+echo "→ ComfyUI 已拉起 (pid $COMFY_PID)，日志 $COMFY_LOG"
+
+READY=0
+for _ in $(seq 1 90); do
+  if curl -s -o /dev/null --max-time 3 http://127.0.0.1:8188/ 2>/dev/null; then
+    READY=1
+    break
+  fi
+  if ! kill -0 "$COMFY_PID" 2>/dev/null; then
+    echo "✗ ComfyUI 进程已退出，见 $COMFY_LOG" >&2
+    tail -20 "$COMFY_LOG" >&2
+    exit 1
+  fi
+  sleep 2
+done
+
+if [[ "$READY" != "1" ]]; then
+  echo "✗ ComfyUI 90 秒内没就绪，见 $COMFY_LOG" >&2
+  exit 1
+fi
+echo "→ ComfyUI 就绪，开始出图：$SHOTS"
+
+cd "$PROJECT_ROOT"
+python3 scripts/gen_local_frames.py --shots "$SHOTS"
+EXIT=$?
+echo "→ 出图脚本退出码 $EXIT"
+exit "$EXIT"

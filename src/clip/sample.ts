@@ -25,7 +25,7 @@ export const SAMPLE_MEDIA = {
   captions: {
     file: 'captions.vtt',
     urlPath: '/sample/captions.vtt',
-    cueCount: 12,
+    cueCount: 11,
   },
   /** 配音 */
   voice: {
