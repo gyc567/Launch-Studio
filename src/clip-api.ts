@@ -26,6 +26,7 @@ import { buildClipPlan, parseVtt, type ClipPlan } from './clip/plan'
 import { CLIP_PLATFORMS, PLATFORM_PRESETS, type ClipPlatform } from './clip/presets'
 import { SAMPLE_MEDIA } from './clip/sample'
 import { installed } from './features'
+import { billingEnabled } from './features/billing.ts'
 import { json, jsonHeaders, readJson } from './request'
 
 /* -------------------------------------------------------------------------- */
@@ -270,7 +271,9 @@ async function clipSubscriptionStatus(request: Request, env: ClipEnv): Promise<s
 }
 
 async function clipAccess(request: Request, env: ClipEnv): Promise<ClipEntitlement> {
-  const commerceEnabled = installed('commerce')
+  // 「在收钱」用 commerce 的计费模式判定，不是「装了 commerce 模块」——
+  // 否则本地开发/预览会被锁死，而正式环境变量一改就开始收费。
+  const commerceEnabled = billingEnabled(env, installed('commerce'))
   const subscriptionStatus = commerceEnabled ? await clipSubscriptionStatus(request, env) : null
   return clipEntitlement({ commerceEnabled, subscriptionStatus })
 }

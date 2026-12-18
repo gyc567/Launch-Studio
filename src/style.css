@@ -837,3 +837,62 @@ audio { max-width: 100%; }
   .trend-account-row { grid-template-columns: minmax(0, 1fr); }
   .trend-account-controls { justify-content: start; }
 }
+
+/* 付费墙 · 三档订阅（TrendLab S4）：套餐卡 / 额度 / 购买入口 —— 复用 --a7s-* 令牌 */
+.trend-plans-section {
+  display: grid; gap: 12px; padding: 20px 22px;
+  background: var(--a7s-surface); border: 1px solid var(--a7s-hairline);
+  border-radius: var(--a7s-corner-lg); box-shadow: var(--a7s-shadow);
+}
+.trend-plans-section h2 { margin: 0; }
+.trend-plans-section > .trend-hint { margin: 0; }
+.trend-plans-quota {
+  margin: 0; font-size: 14px; font-weight: 550; color: var(--a7s-ink);
+  font-variant-numeric: tabular-nums;
+}
+.trend-plans-quota .trend-hint { font-weight: 400; }
+.trend-plan-card {
+  display: flex; flex-direction: column; gap: 8px; align-items: stretch; padding: 14px 16px;
+  background: var(--a7s-paper); border: 1px solid var(--a7s-hairline);
+  border-radius: var(--a7s-corner);
+}
+.trend-plan-card.is-current {
+  border-color: var(--a7s-seal); background: var(--a7s-seal-soft);
+  box-shadow: var(--a7s-shadow-sm);
+}
+.trend-plan-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.trend-plan-head h3 { margin: 0; font-family: var(--a7s-serif); font-size: 16px; font-weight: 600; }
+.trend-plan-price { margin: 0; font-family: var(--a7s-serif); font-size: 18px; }
+.trend-plan-price strong { font-size: 24px; font-variant-numeric: tabular-nums; }
+.trend-plan-meta { margin: 0; font-size: 13px; color: var(--a7s-ink-muted); }
+.trend-plan-features { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.trend-plan-features li {
+  display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+  font-size: 13px; color: var(--a7s-ink-muted);
+}
+.trend-plan-features li svg { width: 15px; height: 15px; color: var(--a7s-seal-text); }
+.trend-plan-features li.is-locked { color: var(--a7s-ink-muted); }
+.trend-plan-features li.is-locked svg { color: var(--a7s-ink-muted); }
+.trend-plan-upgrade {
+  display: inline-flex; align-items: center; gap: 5px;
+  color: var(--a7s-seal-text); font-size: 13px; font-weight: 550; text-decoration: none;
+}
+.trend-plan-upgrade:hover { text-decoration: underline; }
+.trend-plan-upgrade svg { width: 14px; height: 14px; }
+.trend-plan-note { margin: auto 0 0; font-size: 13px; color: var(--a7s-ink-muted); }
+.trend-plan-cta { margin-top: auto; align-self: flex-start; text-decoration: none; }
+.trend-upgrade .trend-plan-upgrade {
+  padding: 1px 10px; border: 1px solid var(--a7s-seal); border-radius: 999px;
+}
+.trend-paywall {
+  display: grid; gap: 10px; justify-items: start; padding: 16px 18px;
+  background: var(--a7s-surface); border: 1px solid var(--a7s-hairline);
+  border-left: 3px solid var(--a7s-seal); border-radius: var(--a7s-corner);
+}
+.trend-paywall .clip-note { margin: 0; }
+.trend-paywall .primary { text-decoration: none; }
+
+@media (max-width: 600px) {
+  .trend-plans-section { padding: 16px; }
+  .trend-plan-cta { width: 100%; }
+}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { translations, type Locale, type Messages } from '../i18n'
-import type { TrendEntitlement, TrendPlan } from '../trend/plans'
+import type { TrendEntitlement, TrendPlan, TrendPlanId } from '../trend/plans'
 import type { TrendAnalysis, TrendPlotBeat } from '../trend/schema'
 import { splitTrendSourceText } from '../trend/source-text'
 import type { TrendAnalysisSummary, TrendProduct, TrendQuotaResult } from '../trend/store'
@@ -352,6 +352,108 @@ function TrendProducePanel({ job, text }: { job: ProduceJob; text: Messages }) {
       </p> : null}
     </div>}
   </div>
+}
+
+/* -------------------------------------------------------------------------- */
+/* 付费墙 · 三档订阅                                                          */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * 站内购买页链接：commerce 启用后 /account 会读 ?sku= 预选对应商品，
+ * trendPlanIdFromSku 靠 SKU 里的 lite/pro/studio 识别档位。
+ * 只做站内跳转 —— 不引外链，也不碰 commerce 模块本身。
+ */
+export function trendCheckoutHref(planId: TrendPlanId): string {
+  return `/account?sku=trend_${planId}`
+}
+
+const TREND_PLAN_NAME_KEY: Record<TrendPlanId,
+  'trendPlanNameLite' | 'trendPlanNamePro' | 'trendPlanNameStudio'> = {
+  lite: 'trendPlanNameLite',
+  pro: 'trendPlanNamePro',
+  studio: 'trendPlanNameStudio',
+}
+
+/**
+ * 三档套餐卡：名称 / 价格 / 每月额度 / 功能差异（拆解 · +二创剧本 · +一键出片）。
+ * 当前档位高亮并显示额度；未订阅或档位不足时给「订阅此档」入口。
+ */
+function TrendPlans({ plans, currentPlanId, subscribed, used, remaining, monthlyAnalyses, text }: {
+  plans: readonly TrendPlan[]
+  currentPlanId: TrendPlanId | null
+  subscribed: boolean
+  used: number
+  remaining: number
+  monthlyAnalyses: number
+  text: Messages
+}) {
+  const currentPlan = plans.find(plan => plan.id === currentPlanId) ?? null
+  // 当前档位缺的能力 → 指向能解锁它的最低档（一般是二创版 199 元）
+  const upgradePlan = currentPlan && (!currentPlan.canRemix || !currentPlan.canRender)
+    ? plans.find(plan => plan.canRemix && plan.canRender) ?? null
+    : null
+  return <section className="trend-plans-section" aria-labelledby="trend-plans-title">
+    <div className="panel-heading">
+      <h2 id="trend-plans-title">{text.trendPlansTitle}</h2>
+      {currentPlan && <span className="trend-tag trend-tag-accent">
+        {text.trendPlanCurrent} · {text[TREND_PLAN_NAME_KEY[currentPlan.id]]}
+      </span>}
+    </div>
+    <p className="trend-hint">{text.trendPlanPriceNote}</p>
+    {subscribed && <p className="trend-plans-quota">
+      {text.trendPlanQuotaUsed
+        .replace('{used}', String(used))
+        .replace('{limit}', String(monthlyAnalyses))
+        .replace('{remaining}', String(remaining))}
+      <span className="trend-hint"> · {text.trendPlanQuotaReset}</span>
+    </p>}
+    <div className="trend-plans">
+      {plans.map(plan => {
+        const isCurrent = plan.id === currentPlanId
+        const features = [
+          { id: 'teardown', label: text.trendPlanFeatureTeardown, enabled: true },
+          { id: 'remix', label: text.trendPlanFeatureRemix, enabled: plan.canRemix },
+          { id: 'render', label: text.trendPlanFeatureRender, enabled: plan.canRender },
+        ]
+        return <article key={plan.id} data-plan={plan.id}
+          className={`trend-plan-card${isCurrent ? ' is-current' : ''}`}>
+          <div className="trend-plan-head">
+            <h3>{text[TREND_PLAN_NAME_KEY[plan.id]]}</h3>
+            {isCurrent && <span className="trend-tag trend-tag-accent">{text.trendPlanCurrent}</span>}
+          </div>
+          <p className="trend-plan-price"><strong>{plan.price}</strong> {text.clipPriceUnit}</p>
+          <p className="trend-plan-meta">
+            {text.trendPlanQuota.replace('{count}', String(plan.monthlyAnalyses))}
+          </p>
+          <ul className="trend-plan-features">
+            {features.map(feature => <li key={feature.id} className={feature.enabled ? '' : 'is-locked'}>
+              <Icon name={feature.enabled ? 'tick' : 'lock'} />
+              <span>{feature.label}</span>
+              {!feature.enabled && <span className="trend-tag">{text.trendPlanLocked}</span>}
+              {!feature.enabled && isCurrent && upgradePlan && (
+                <a className="trend-plan-upgrade" href={trendCheckoutHref(upgradePlan.id)}>
+                  {text.trendPlanUpgradeLink}
+                </a>
+              )}
+            </li>)}
+          </ul>
+          {isCurrent
+            ? <p className="trend-plan-note">{text.trendPlanCurrentNote}</p>
+            : <a className="primary trend-plan-cta" href={trendCheckoutHref(plan.id)}>
+              {text.trendPlanSubscribe}<Icon name="open" />
+            </a>}
+        </article>
+      })}
+    </div>
+    {upgradePlan && <p className="trend-upgrade">
+      {text.trendPlanUpgrade}
+      {' '}
+      <a className="trend-plan-upgrade" href={trendCheckoutHref(upgradePlan.id)}>
+        {text.trendPlanUpgradeLink}
+      </a>
+    </p>}
+    <p className="trend-hint">{text.trendPlanSubscribeNote}</p>
+  </section>
 }
 
 /**
@@ -849,6 +951,14 @@ export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }
   const allowed = gate?.entitlement.allowed ?? false
   const plans = gate?.plans ?? gate?.entitlement.plans ?? []
   const busyAny = busy !== null || locked
+  const currentPlanId = gate?.planId ?? gate?.entitlement.planId ?? null
+  const used = gate?.used ?? 0
+  const remaining = gate?.remaining ?? 0
+  const monthlyAnalyses = gate?.monthlyAnalyses ?? 0
+  // 二创/出片被锁时 → 指向能解锁它们的档位（一般是二创版 199 元）
+  const unlockPlanId = plans.find(plan => plan.canRemix && plan.canRender)?.id ?? null
+  const unlockHref = unlockPlanId ? trendCheckoutHref(unlockPlanId) : ''
+  const unlockLabel = allowed ? text.trendPlanUpgradeLink : text.clipSubscribe
 
   return <div className="trend-panel">
     <div className="trend-subtabs" role="group" aria-label={text.trend}>
@@ -882,7 +992,17 @@ export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }
       {gate?.message && <p className="trend-hint">{gate.message}</p>}
     </section>
 
+    {plans.length > 0 && <TrendPlans plans={plans} currentPlanId={currentPlanId}
+      subscribed={allowed} used={used} remaining={remaining}
+      monthlyAnalyses={monthlyAnalyses} text={text} />}
+
     {tab === 'feed' && <div id="trend-panel-feed">
+      {gate && !allowed && <section className="trend-paywall" aria-label={text.clipSubscribe}>
+        <p className="clip-note">{gate.entitlement.message}</p>
+        {unlockHref && <a className="primary" href={unlockHref}>
+          {text.clipSubscribe}<Icon name="open" />
+        </a>}
+      </section>}
       <TrendFeedPanel locale={locale} locked={locked} onAnalyze={analyzeFromFeed} />
     </div>}
 
@@ -890,14 +1010,8 @@ export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }
     {gate && !allowed ? <section className="clip-subscribe">
       <h2>{text.clipSubscribe}</h2>
       <p className="clip-note">{gate.entitlement.message}</p>
-      <div className="trend-plans">
-        {plans.map(plan => <div key={plan.id} className="trend-card">
-          <h3>{plan.name}</h3>
-          <p className="clip-price">{plan.price} {text.clipPriceUnit}</p>
-          <ul>{plan.features.map(feature => <li key={feature}>{feature}</li>)}</ul>
-        </div>)}
-      </div>
-      <p className="clip-note">{text.clipSubscribeNote}</p>
+      <p className="clip-price">{plans.map(plan => plan.price).join(' / ')} {text.clipPriceUnit}</p>
+      <p className="clip-note">{text.trendPlanSubscribeNote}</p>
     </section> : <>
       <section className="trend-section" aria-labelledby="trend-analyze-title">
         <div className="panel-heading">
@@ -1018,6 +1132,9 @@ export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }
               {busy === 'remix' ? text.trendRemixBusy : text.trendRemixButton}<Icon name="video" />
             </button>
             {gate && !gate.canRemix && <p className="trend-hint">{text.trendUpgradeRemix}</p>}
+            {gate && !gate.canRemix && unlockHref && <a className="trend-plan-upgrade" href={unlockHref}>
+              {text.trendPlanUpgradeLink}<Icon name="open" />
+            </a>}
             {gate?.canRemix && (!analysis || !productId) && <p className="trend-hint">{text.trendRemixNeedAnalysis}</p>}
           </div>
         </div>
@@ -1248,6 +1365,9 @@ export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }
             {busy === 'produce' ? text.trendProduceBusy : text.trendProduceButton}<Icon name="video" />
           </button>
           {gate && !gate.canRender && <p className="trend-hint">{text.trendProduceUpgrade}</p>}
+          {gate && !gate.canRender && unlockHref && <a className="trend-plan-upgrade" href={unlockHref}>
+            {unlockLabel}<Icon name="open" />
+          </a>}
           {gate?.canRender && !remix && <p className="trend-hint">{text.trendProduceNeedRemix}</p>}
         </div>
         <p className="trend-hint">{text.trendProduceHint}</p>
@@ -1267,6 +1387,9 @@ export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }
             {busy === 'produce' ? text.trendProduceBusy : text.trendProduceButton}<Icon name="video" />
           </button>
           {gate && !gate.canRender && <p className="trend-hint">{text.trendProduceUpgrade}</p>}
+          {gate && !gate.canRender && unlockHref && <a className="trend-plan-upgrade" href={unlockHref}>
+            {unlockLabel}<Icon name="open" />
+          </a>}
           {gate?.canRender && !current?.id && <p className="trend-hint">{text.trendProduceNeedRemix}</p>}
         </div>
         <p className="trend-hint">{text.trendProduceHint}</p>

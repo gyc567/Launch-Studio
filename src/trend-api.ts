@@ -21,6 +21,7 @@ import {
   type ClipEnv,
 } from './clip-api'
 import { installed } from './features'
+import { billingEnabled } from './features/billing.ts'
 import { json, jsonHeaders, readJson } from './request'
 import {
   trendEntitlement,
@@ -117,7 +118,8 @@ async function trendSubscription(
 }
 
 async function trendAccess(request: Request, env: TrendEnv): Promise<TrendEntitlement> {
-  const commerceEnabled = installed('commerce')
+  // 同 clip-api：用 commerce 的计费模式判定「是否真在收钱」，而不是「是否装了模块」
+  const commerceEnabled = billingEnabled(env, installed('commerce'))
   const { status, planId } = commerceEnabled
     ? await trendSubscription(request, env)
     : { status: null, planId: null }
