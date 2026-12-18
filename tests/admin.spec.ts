@@ -187,7 +187,8 @@ test('opens the sample from the studio and returns in the selected language with
   await page.locator('#access-code').press('Enter')
   await expect(page.locator('#brief')).toBeVisible()
   await page.locator('.mobile-menu').press('Enter')
-  await page.getByRole('dialog').locator('a[href="/analytics-preview?lang=zh"]').click()
+  // A7s 引导入口已从前端隐藏（SHOW_A7S_LINKS=false），但页面本身仍可达 —— 直接导航
+  await page.goto('/analytics-preview?lang=zh')
   await expect(page.locator('#identity')).toHaveText(labels('zh').example)
   await page.screenshot({ path: info.outputPath('growth-zh-390.png') })
   await page.locator('header [data-do=connect]').click()
@@ -201,7 +202,7 @@ test('opens the sample from the studio and returns in the selected language with
   await expect(page.locator('#brief')).toBeVisible()
   await page.setViewportSize({ width: 1440, height: 900 })
   await expect(page.locator('a[href^="/admin"]')).toHaveCount(0)
-  await page.locator('a[href="/analytics-preview?lang=ja"]').click()
+  await page.goto('/analytics-preview?lang=ja')
   await expect(page.locator('#identity')).toHaveText(labels('ja').example)
   await page.locator('#locale').selectOption('en')
   await expect(page.locator('h1')).toHaveText(labels('en').title)

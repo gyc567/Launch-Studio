@@ -52,6 +52,12 @@ const wishes = {
 
 const repo = 'https://github.com/A7s-AI/a7s-builder'
 const startGuideUrl = 'https://builder.a7s.ai/start.md'
+
+/**
+ * 是否显示底部的 A7s 引导入口（发布到 A7s / 行为分析示例）。
+ * 本项目已接入 A7s.ai，页面不该再引导用户去 A7s 发布或看演示 —— 默认关掉。
+ */
+const SHOW_A7S_LINKS = false
 const help = {
   en: ['How to start', 'MIT Open Source', 'Edit the example or import a short text file.', 'Copy the instruction into your coding agent along with the public start guide.', 'Review the preview before you approve deployment.'],
   zh: ['如何开始', 'MIT 开源', '改写示例，或用加号导入一段文本。', '把完整指令复制给你的编程 Agent，直接读取公开上手指南。', '先看预览，满意后再确认部署。'],
@@ -200,13 +206,15 @@ export function Wish({ locale, enter, interactive, openGrowth }: {
           {[text.workspace, text.image, text.voice][index]}
         </button>)}
     </nav>
-    {officialLaunchLink && <div className="wish-links">
+    {/* A7s 引导入口已隐藏：本项目已接入 A7s.ai，页面不该再引导用户去 A7s 发布或看演示。 */}
+    {/* 恢复时把 SHOW_A7S_LINKS 改回 true，并取下面这段注释即可。 */}
+    {/* <div className="wish-links">
       <a className="text-button" href="https://launch.a7s.ai/" target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
         <Icon name="video" />{examples[locale][0]}<Icon name="open" />
       </a>
       {openGrowth && <button type="button" className="text-button" disabled={!interactive} onClick={openGrowth}>
         <Icon name="chart" />{examples[locale][1]}<Icon name="open" />
       </button>}
-    </div>}
+    </div> */}
   </main>
 }

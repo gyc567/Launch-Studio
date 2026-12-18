@@ -17,6 +17,12 @@ import { growth, ownerLogin, words } from './words'
 
 const available = modes.filter(installed)
 const tabKey = { 'launch-assistant': 'workspace', image: 'image', video: 'video', tts: 'voice', 'agent-api': 'agent' } as const
+
+/**
+ * 是否显示 A7s 相关的引导入口（顶部「Connect A7s.ai」、侧栏行为分析预览、底部分析卡片）。
+ * 本项目已接入 A7s.ai，页面上不该再引导用户去连接或看演示 —— 默认关掉。
+ */
+const SHOW_A7S_LINKS = false
 const assetKeys = { bundle: 'bundle', copy: 'copy', image: 'image', voice: 'voice', captions: 'captions', film: 'film', clean: 'clean' } as const
 
 async function readConfig() {
@@ -342,7 +348,7 @@ export function StudioApp() {
     {allowTools && !live && <button type="button" className="side-link new-task" onClick={reset} disabled={locked}>
       <Icon name="edit" />{ui.newTask}
     </button>}
-    {installed('a7s') && config?.signedIn && <a className="side-link" href={`/analytics-preview?lang=${locale}`}>
+    {SHOW_A7S_LINKS && installed('a7s') && config?.signedIn && <a className="side-link" href={`/analytics-preview?lang=${locale}`}>
       <Icon name="chart" />{growth[locale]}
     </a>}
     {ownerEntry}
@@ -373,7 +379,7 @@ export function StudioApp() {
           <span className="mode-label">{live ? ui.live : text.tag}</span>
         </> : <Brand official={officialDemo} />}
         <div id="account-tools" />
-        {installed('a7s') && config?.ownerSetup && !officialDemo &&
+        {SHOW_A7S_LINKS && installed('a7s') && config?.ownerSetup && !officialDemo &&
           <a className="text-button owner-link" href={`/starter-owner?lang=${locale}`}>{text.analytics}</a>}
         {language}{signOut}
       </header>
@@ -407,9 +413,9 @@ export function StudioApp() {
               <MediaStudio config={config.media} kind={kind} locale={locale} analytics={skipAnalytics ? undefined : config.analytics?.siteKey} />
             </div>}
             {!live && (trendMode
-              ? <TrendLab locale={locale} locked={locked} showSubscribe={config?.showSubscribe === true} />
+              ? <TrendLab locale={locale} locked={locked} showSubscribe={config?.showSubscribe !== false} />
               : clipMode
-                ? <ClipPanel locale={locale} locked={locked} showSubscribe={config?.showSubscribe === true} />
+                ? <ClipPanel locale={locale} locked={locked} showSubscribe={config?.showSubscribe !== false} />
                 : <>
               <form className="composer" onSubmit={generate}>
                 <label htmlFor="brief">{text.brief}</label>
@@ -456,7 +462,7 @@ export function StudioApp() {
                   {exportStatus === 'downloadError' && <p className="error" role="alert">{text.downloadError}</p>}
                 </div>
               </section>}
-              {current && installed('a7s') && !officialDemo && config?.ownerSetup && !config.analytics && !skipAnalytics &&
+              {SHOW_A7S_LINKS && current && installed('a7s') && !officialDemo && config?.ownerSetup && !config.analytics && !skipAnalytics &&
                 <aside className="analytics-card">
                   <h2>{text.analytics} <small>{text.optional}</small></h2><p>{text.analyticsHint}</p>
                   <a href={`/starter-owner?lang=${locale}`}>{text.connect} ↗</a>

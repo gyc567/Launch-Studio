@@ -465,14 +465,14 @@ function TrendPlans({ plans, currentPlanId, subscribed, used, remaining, monthly
 export function TrendLab({
   locale,
   locked,
-  showSubscribe = false,
+  showSubscribe = true,
 }: {
   locale: Locale
   locked: boolean
-  /** 是否显示订阅/购买入口。默认隐藏：接入 A7s.ai 后由平台统一处理。 */
+  /** 是否显示订阅/购买入口（默认显示；设 SHOW_SUBSCRIBE=false 才隐藏） */
   showSubscribe?: boolean
 }) {
-  const paywallVisible = showSubscribe === true
+  const paywallVisible = showSubscribe !== false
   const text = translations[locale]
   const ui = words[locale]
   const [tab, setTab] = useState<TrendTab>('feed')

@@ -105,15 +105,22 @@ function planCard(page: Page, plan: 'lite' | 'pro' | 'studio') {
 }
 
 test.describe('TrendLab 付费墙 · 三档订阅', () => {
-  test('默认不显示订阅/购买入口（等真要开卖再打开）', async ({ page }) => {
+  test('默认显示订阅/购买入口（要开卖就一直在）', async ({ page }) => {
+    await mockTrendApi(page, 'none')
+    await openTrend(page)
+
+    // 三档套餐卡在
+    await expect(page.locator('.trend-plan-card')).toHaveCount(3)
+    // 站内购买链接也在
+    await expect(page.locator('a[href*="/account?sku="]').first()).toBeVisible()
+  });
+
+  test('SHOW_SUBSCRIBE=false 时才隐藏订阅/购买入口', async ({ page }) => {
     await mockTrendApi(page, 'none')
     await openTrend(page, false)
 
-    // 没有套餐卡
     await expect(page.locator('.trend-plan-card')).toHaveCount(0)
-    // 没有任何站内购买链接
     await expect(page.locator('a[href*="/account?sku="]')).toHaveCount(0)
-    // 也没有「升级」入口
     await expect(page.locator('.trend-plan-upgrade')).toHaveCount(0)
   });
 

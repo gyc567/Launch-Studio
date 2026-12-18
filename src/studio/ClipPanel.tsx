@@ -113,11 +113,11 @@ function seconds(value: number) {
 export function ClipPanel({
   locale,
   locked,
-  showSubscribe = false,
+  showSubscribe = true,
 }: {
   locale: Locale
   locked: boolean
-  /** 是否显示订阅区块（接入 A7s.ai 统一订阅时默认隐藏） */
+  /** 是否显示订阅区块（默认显示；设 SHOW_SUBSCRIBE=false 才隐藏） */
   showSubscribe?: boolean
 }) {
   const text = translations[locale]

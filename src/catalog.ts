@@ -36,7 +36,7 @@ export interface StudioConfig {
   media?: MediaConfig
   canAdmin?: boolean
   adminSignIn?: boolean
-  /** 是否显示订阅/购买入口（后端按环境变量下发；接入 A7s 统一订阅时默认关闭） */
+  /** 是否显示订阅/购买入口（默认显示；后端按 SHOW_SUBSCRIBE 下发） */
   showSubscribe?: boolean
   signedIn: boolean
   protected: boolean

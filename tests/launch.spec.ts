@@ -77,6 +77,8 @@ test.describe('full launch preset', () => {
     expect(await baseline.json()).toEqual({
       mode: 'demo', signedIn: false, access: 'code', protected: true, ownerSetup: true, agentGuidePublic: true,
       analytics: { siteKey: 's_browser_fixture', cookieless: true },
+      // 订阅入口默认显示（SHOW_SUBSCRIBE=false 才隐藏）
+      showSubscribe: true,
     })
     expect((await request.get('/api/assets/bundle')).status()).toBe(401)
     for (const filename of ['poster.jpg', 'launch-film.mp4', 'captions.vtt', 'launch-kit.zip']) {
@@ -334,9 +336,10 @@ test.describe('full launch preset', () => {
       await expect(page.locator('a[href^="/starter-owner"]')).toHaveCount(0)
       return
     }
-    await expect(page.getByRole('heading', { name: chinese.analytics + ' ' + chinese.optional })).toBeVisible()
+    // A7s 引导入口已从前端隐藏（SHOW_A7S_LINKS=false）：分析卡片不再出现，
+    // 但 /starter-owner 页面本身仍可达 —— 这里直接导航过去验证它没坏。
+    await expect(page.getByRole('heading', { name: chinese.analytics + ' ' + chinese.optional })).toHaveCount(0)
     await page.screenshot({ path: info.outputPath('mobile-zh.png'), fullPage: true })
-    await page.getByRole('button', { name: chinese.skip }).click()
     await expect(page.getByRole('button', { name: chinese.skip })).toHaveCount(0)
     await expect(page.getByRole('button', { name: chinese.bundle })).toBeVisible()
     await expect(page.locator('script[data-starter-a7s]')).toHaveCount(0)
@@ -344,7 +347,7 @@ test.describe('full launch preset', () => {
     await createSample(page, chinese.samplePrompt, chinese)
     await expect(page.getByRole('button', { name: chinese.skip })).toHaveCount(0)
     await expect(page.locator('script[data-starter-a7s]')).toHaveCount(0)
-    await page.getByRole('link', { name: chinese.analytics }).click()
+    await page.goto('/starter-owner?lang=zh')
     await expect(page.getByRole('heading', { name: 'A7s.ai 接入管理' })).toBeVisible()
     await expect(page.locator('script[data-starter-a7s]')).toHaveCount(0)
   })

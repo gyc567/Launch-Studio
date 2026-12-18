@@ -132,8 +132,8 @@ async function api(request: Request, env: Env, url: URL): Promise<Response> {
     return json({
       ...(!officialDemo && installed('a7s') && await isOwner(request, env, accounts) ? { canAdmin: true } : {}),
       ...(!officialDemo && installed('a7s') && env.A7S_ADMIN_AUTH === 'access' ? { adminSignIn: true } : {}),
-      // 订阅入口默认隐藏（后端门禁照旧），要自己开卖就设 SHOW_SUBSCRIBE=true
-      ...(env.SHOW_SUBSCRIBE === 'true' ? { showSubscribe: true } : {}),
+      // 订阅入口默认显示；设 SHOW_SUBSCRIBE=false 才隐藏（后端门禁照旧生效）
+      ...(env.SHOW_SUBSCRIBE === 'false' ? {} : { showSubscribe: true }),
       ...(turnstileSiteKey ? { turnstileSiteKey } : {}),
       mode: 'demo', access: access(request, env), signedIn: await signedIn(request, env),
       protected: env.TEST_PROTECTION === 'true', ownerSetup: import.meta.env.DEV && loopback(url),
