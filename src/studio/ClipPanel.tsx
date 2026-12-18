@@ -110,7 +110,16 @@ function seconds(value: number) {
  * （scripts/render-agent.mjs）。渲染机没起来时后端会明确报错，这里原样显示，
  * 绝不假装成功。
  */
-export function ClipPanel({ locale, locked }: { locale: Locale; locked: boolean }) {
+export function ClipPanel({
+  locale,
+  locked,
+  showSubscribe = false,
+}: {
+  locale: Locale
+  locked: boolean
+  /** 是否显示订阅区块（接入 A7s.ai 统一订阅时默认隐藏） */
+  showSubscribe?: boolean
+}) {
   const text = translations[locale]
   const [platforms, setPlatforms] = useState<ClipPresetInfo[]>([])
   const [entitlement, setEntitlement] = useState<ClipEntitlement | null>(null)
@@ -318,7 +327,7 @@ export function ClipPanel({ locale, locked }: { locale: Locale; locked: boolean 
       })}
     </section>
 
-    {lockedByPlan && pricing ? <section className="clip-subscribe">
+    {showSubscribe && lockedByPlan && pricing ? <section className="clip-subscribe">
       <h2>{pricing.name}</h2>
       <p className="clip-price">{pricing.price} {text.clipPriceUnit}</p>
       <ul>{pricing.features.map(feature => <li key={feature}>{feature}</li>)}</ul>

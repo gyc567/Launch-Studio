@@ -232,8 +232,18 @@ async function mockTrendApi(page: Page, options: {
   }
 }
 
-async function openTrend(page: Page) {
+async function openTrend(page: Page, showSubscribe = true) {
   await stubAnalytics(page)
+  // 订阅入口默认隐藏（接入 A7s.ai 统一处理）；这里显式打开，测「开卖态」的行为。
+  await page.route('**/api/config', async (route) => {
+    const response = await route.fetch()
+    const config = await response.json()
+    await route.fulfill({
+      status: response.status(),
+      contentType: 'application/json',
+      body: JSON.stringify({ ...config, showSubscribe }),
+    })
+  })
   await page.goto('/')
   await expect(page.getByLabel(english.brief)).toBeVisible()
   await page.getByRole('button', { name: english.trend, exact: true }).click()

@@ -407,9 +407,9 @@ export function StudioApp() {
               <MediaStudio config={config.media} kind={kind} locale={locale} analytics={skipAnalytics ? undefined : config.analytics?.siteKey} />
             </div>}
             {!live && (trendMode
-              ? <TrendLab locale={locale} locked={locked} />
+              ? <TrendLab locale={locale} locked={locked} showSubscribe={config?.showSubscribe === true} />
               : clipMode
-                ? <ClipPanel locale={locale} locked={locked} />
+                ? <ClipPanel locale={locale} locked={locked} showSubscribe={config?.showSubscribe === true} />
                 : <>
               <form className="composer" onSubmit={generate}>
                 <label htmlFor="brief">{text.brief}</label>

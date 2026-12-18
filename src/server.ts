@@ -33,6 +33,8 @@ interface Env extends AdminEnv, RateLimitEnv, TurnstileEnv {
   RENDER_AGENT_URL?: string
   /** DailyHotApi 地址（可选，默认 https://dailyhot-api.vercel.app） */
   TREND_DAILYHOT_BASE?: string
+  /** 是否显示订阅/购买入口（默认隐藏：接入 A7s.ai 后由平台统一处理） */
+  SHOW_SUBSCRIBE?: string
   A7S_ENABLED?: string
   A7S_SITE_KEY?: string
   A7S_COOKIELESS?: string
@@ -130,6 +132,8 @@ async function api(request: Request, env: Env, url: URL): Promise<Response> {
     return json({
       ...(!officialDemo && installed('a7s') && await isOwner(request, env, accounts) ? { canAdmin: true } : {}),
       ...(!officialDemo && installed('a7s') && env.A7S_ADMIN_AUTH === 'access' ? { adminSignIn: true } : {}),
+      // 订阅入口默认隐藏（后端门禁照旧），要自己开卖就设 SHOW_SUBSCRIBE=true
+      ...(env.SHOW_SUBSCRIBE === 'true' ? { showSubscribe: true } : {}),
       ...(turnstileSiteKey ? { turnstileSiteKey } : {}),
       mode: 'demo', access: access(request, env), signedIn: await signedIn(request, env),
       protected: env.TEST_PROTECTION === 'true', ownerSetup: import.meta.env.DEV && loopback(url),

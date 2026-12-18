@@ -74,8 +74,26 @@ async function mockTrendApi(page: Page, state: PlanState, used = 12) {
   })
 }
 
-async function openTrend(page: Page) {
+/**
+ * 订阅入口默认隐藏（后端按 SHOW_SUBSCRIBE 下发；接入 A7s.ai 后由平台统一处理）。
+ * 测试要看到套餐卡，就得把 /api/config 的真实响应取回来、只补上 showSubscribe，
+ * 不能整个替换 —— 那样会丢掉 signedIn / protected 等字段。
+ */
+async function mockPaywall(page: Page, visible: boolean) {
+  await page.route('**/api/config', async (route: Route) => {
+    const response = await route.fetch()
+    const config = await response.json()
+    await route.fulfill({
+      status: response.status(),
+      contentType: 'application/json',
+      body: JSON.stringify({ ...config, showSubscribe: visible }),
+    })
+  })
+}
+
+async function openTrend(page: Page, paywall = true) {
   await stubAnalytics(page)
+  await mockPaywall(page, paywall)
   await page.goto('/')
   await expect(page.getByLabel(english.brief)).toBeVisible()
   await page.getByRole('button', { name: english.trend, exact: true }).click()
@@ -87,6 +105,18 @@ function planCard(page: Page, plan: 'lite' | 'pro' | 'studio') {
 }
 
 test.describe('TrendLab 付费墙 · 三档订阅', () => {
+  test('默认不显示订阅/购买入口（等真要开卖再打开）', async ({ page }) => {
+    await mockTrendApi(page, 'none')
+    await openTrend(page, false)
+
+    // 没有套餐卡
+    await expect(page.locator('.trend-plan-card')).toHaveCount(0)
+    // 没有任何站内购买链接
+    await expect(page.locator('a[href*="/account?sku="]')).toHaveCount(0)
+    // 也没有「升级」入口
+    await expect(page.locator('.trend-plan-upgrade')).toHaveCount(0)
+  });
+
   test('未订阅：展示三档套餐卡与站内购买入口，投喂区不空白', async ({ page }) => {
     await mockTrendApi(page, 'none')
     await openTrend(page)

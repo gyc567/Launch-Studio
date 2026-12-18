@@ -462,7 +462,17 @@ function TrendPlans({ plans, currentPlanId, subscribed, used, remaining, monthly
  * 只做界面与交互：每日爆款、拆解、商品卡存储、二创全部走 /api/trend/*。
  * 本地渲染机、数据源或 D1 未就绪时，后端返回的明确提示原样展示，绝不假装成功。
  */
-export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }) {
+export function TrendLab({
+  locale,
+  locked,
+  showSubscribe = false,
+}: {
+  locale: Locale
+  locked: boolean
+  /** 是否显示订阅/购买入口。默认隐藏：接入 A7s.ai 后由平台统一处理。 */
+  showSubscribe?: boolean
+}) {
+  const paywallVisible = showSubscribe === true
   const text = translations[locale]
   const ui = words[locale]
   const [tab, setTab] = useState<TrendTab>('feed')
@@ -957,7 +967,7 @@ export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }
   const monthlyAnalyses = gate?.monthlyAnalyses ?? 0
   // 二创/出片被锁时 → 指向能解锁它们的档位（一般是二创版 199 元）
   const unlockPlanId = plans.find(plan => plan.canRemix && plan.canRender)?.id ?? null
-  const unlockHref = unlockPlanId ? trendCheckoutHref(unlockPlanId) : ''
+  const unlockHref = paywallVisible && unlockPlanId ? trendCheckoutHref(unlockPlanId) : ''
   const unlockLabel = allowed ? text.trendPlanUpgradeLink : text.clipSubscribe
 
   return <div className="trend-panel">
@@ -988,16 +998,16 @@ export function TrendLab({ locale, locked }: { locale: Locale; locked: boolean }
           <strong>{gate ? gate.remaining : '—'} <small>{text.trendQuotaUnit}</small></strong>
         </div>
       </div>
-      {gate && !gate.canRemix && <p className="trend-upgrade">{text.trendUpgradeRemix}</p>}
+      {paywallVisible && gate && !gate.canRemix && <p className="trend-upgrade">{text.trendUpgradeRemix}</p>}
       {gate?.message && <p className="trend-hint">{gate.message}</p>}
     </section>
 
-    {plans.length > 0 && <TrendPlans plans={plans} currentPlanId={currentPlanId}
+    {paywallVisible && plans.length > 0 && <TrendPlans plans={plans} currentPlanId={currentPlanId}
       subscribed={allowed} used={used} remaining={remaining}
       monthlyAnalyses={monthlyAnalyses} text={text} />}
 
     {tab === 'feed' && <div id="trend-panel-feed">
-      {gate && !allowed && <section className="trend-paywall" aria-label={text.clipSubscribe}>
+      {paywallVisible && gate && !allowed && <section className="trend-paywall" aria-label={text.clipSubscribe}>
         <p className="clip-note">{gate.entitlement.message}</p>
         {unlockHref && <a className="primary" href={unlockHref}>
           {text.clipSubscribe}<Icon name="open" />
