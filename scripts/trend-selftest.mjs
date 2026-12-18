@@ -28,6 +28,13 @@ import {
   remixScript,
   extractJson,
   sampleFrames,
+  formatTranscriptSampled,
+  selectClosingTail,
+  formatClosingTail,
+  selectTailVisualNotes,
+  parseClosingJson,
+  normalizeClosingCopy,
+  mergeClosingCopy,
   DEFAULT_TEXT_MODEL,
   DEFAULT_VISION_MODEL,
 } from './trend-pipeline.mjs';
@@ -184,6 +191,167 @@ function testSampleFrames() {
   });
 }
 
+/** 造一条「3 分钟口播 + 片尾逼单」的转录，模拟真实爆款的长尾结构。 */
+function makeLongTranscript({ segments = 96, duration = 190 } = {}) {
+  const rows = [];
+  for (let i = 0; i < segments; i += 1) {
+    const start = (duration / segments) * i;
+    const end = (duration / segments) * (i + 1);
+    rows.push({
+      start: Number(start.toFixed(2)),
+      end: Number(end.toFixed(2)),
+      text: i === segments - 1 ? '买三支试试' : `第${i}句口播`,
+    });
+  }
+  return rows;
+}
+
+function testClosingCopy() {
+  console.log('\n[3] closing_copy 末段专项抽取');
+  const transcript = makeLongTranscript();
+
+  check('selectClosingTail keeps the last 25% of a long video', () => {
+    const tail = selectClosingTail(transcript, 190);
+    assert.ok(tail.length > 0, 'expected a non-empty tail');
+    assert.ok(tail.length < transcript.length, 'tail must be shorter than the whole transcript');
+    const last = tail[tail.length - 1];
+    assert.equal(last.text, '买三支试试');
+    assert.ok(last.end >= 190 * 0.75, 'tail must reach back to the 75% mark');
+  });
+
+  check('selectClosingTail covers at least the last 20s of a short video', () => {
+    const short = makeLongTranscript({ segments: 12, duration: 30 });
+    const tail = selectClosingTail(short, 30);
+    const first = tail[0];
+    assert.ok(first.start <= 30 - 20 + 0.01, `expected the tail to start by 10s, got ${first.start}`);
+    assert.equal(tail[tail.length - 1].text, '买三支试试');
+  });
+
+  check('selectClosingTail falls back to the last lines when the window is too thin', () => {
+    const sparse = [
+      { start: 0, end: 2, text: '开头' },
+      { start: 180, end: 182, text: '很后面' },
+    ];
+    const tail = selectClosingTail(sparse, 190);
+    assert.ok(tail.length >= 1);
+    assert.equal(tail[tail.length - 1].text, '很后面');
+  });
+
+  check('selectClosingTail caps the window at maxLines', () => {
+    const tail = selectClosingTail(transcript, 190, { maxLines: 5 });
+    assert.equal(tail.length, 5);
+    assert.equal(tail[4].text, '买三支试试');
+  });
+
+  check('formatClosingTail reports the window bounds and the tail lines', () => {
+    const tail = formatClosingTail(transcript, 190);
+    assert.ok(tail.lines > 0);
+    assert.ok(tail.endSec > tail.startSec);
+    assert.match(tail.text, /买三支试试/);
+    assert.match(tail.text, /\[\d+\.\d+-\d+\.\d+s\]/);
+  });
+
+  check('formatClosingTail degrades honestly on an empty transcript', () => {
+    const tail = formatClosingTail([], 190);
+    assert.equal(tail.lines, 0);
+    assert.match(tail.text, /片尾没有口播转录/);
+  });
+
+  check('the main prompt sampling drops the closing line the tail call keeps', () => {
+    // 这就是线上抽不出来的根因：均匀抽样后片尾被漏掉。
+    const sampled = formatTranscriptSampled(transcript);
+    assert.equal(sampled.split('\n').length, 30);
+    assert.ok(!sampled.includes('买三支试试'), 'sampling should drop the closing line');
+    assert.ok(formatClosingTail(transcript, 190).text.includes('买三支试试'));
+  });
+
+  check('selectTailVisualNotes keeps a vision batch that covers the window', () => {
+    const notes = [
+      '[11.90s、35.71s、59.52s、83.33s] 构图: 特写 | 字幕: 无',
+      '[107.14s、130.95s、154.76s、178.57s] 构图: 手持牙膏 | 字幕: 买三支试试',
+    ];
+    const kept = selectTailVisualNotes(notes.join('\n'), 142);
+    assert.ok(!kept.includes('83.33s'), 'early batch must be dropped');
+    assert.ok(kept.includes('买三支试试'), 'the batch covering the tail must be kept');
+    // 数组输入同样可用
+    assert.equal(selectTailVisualNotes(notes, 142), kept);
+  });
+
+  check('parseClosingJson repairs a truncated reply instead of losing it', () => {
+    const repaired = parseClosingJson('{"price_anchor": "一杯奶茶钱", "urgency": "今天拍一发三", "cta": "买三支试');
+    assert.ok(repaired, 'expected a repaired object');
+    assert.equal(repaired.price_anchor, '一杯奶茶钱');
+    assert.equal(repaired.urgency, '今天拍一发三');
+  });
+
+  check('parseClosingJson salvages fields out of a reply it cannot parse', () => {
+    // 模型把对象包成数组：extractJson 会返回数组，repair 也救不回来。
+    const wrapped = parseClosingJson('[{"price_anchor": "买三支试试", "urgency": "", "cta": ""}]');
+    assert.ok(wrapped, 'expected the wrapped object to be recovered');
+    assert.equal(wrapped.price_anchor, '买三支试试');
+
+    // 完全坏掉的 JSON：字段值还在文本里，按 key 抢救出来。
+    const broken = parseClosingJson('{price_anchor: "买三支试试", cta: "点下方小黄车"');
+    assert.ok(broken, 'expected salvaged fields');
+    assert.equal(broken.price_anchor, '买三支试试');
+    assert.equal(broken.cta, '点下方小黄车');
+    assert.equal(broken.urgency, '');
+  });
+
+  check('parseClosingJson gives up honestly on output with no closing fields', () => {
+    assert.equal(parseClosingJson('抱歉，我无法分析这个视频。'), undefined);
+    assert.equal(parseClosingJson(''), undefined);
+  });
+
+  check('normalizeClosingCopy caps field length and risk count', () => {
+    const normalized = normalizeClosingCopy({
+      price_anchor: '价'.repeat(80),
+      urgency: '今天拍一发三',
+      cta: '点下方小黄车',
+      compliance_risks: ['a', 'b', 'c', 'd', 'e', 'f'],
+    });
+    assert.equal(normalized.price_anchor.length, 41, 'expected a 40-char cap plus the ellipsis');
+    assert.equal(normalized.compliance_risks.length, 4);
+    assert.deepEqual(Object.keys(normalized).sort(), ['compliance_risks', 'cta', 'price_anchor', 'urgency']);
+  });
+
+  check('mergeClosingCopy lets the tail call win but keeps main-only fields', () => {
+    const merged = mergeClosingCopy(
+      { price_anchor: '主调用价格锚', urgency: '', cta: '主调用CTA', compliance_risks: ['主风险'] },
+      { price_anchor: '片尾价格锚', urgency: '片尾紧迫感', cta: '', compliance_risks: ['片尾风险'] },
+    );
+    assert.equal(merged.price_anchor, '片尾价格锚');
+    assert.equal(merged.urgency, '片尾紧迫感');
+    assert.equal(merged.cta, '主调用CTA', 'an empty tail field must fall back to the main call');
+    assert.ok(merged.compliance_risks.includes('片尾风险'));
+    assert.ok(merged.compliance_risks.includes('主风险'));
+  });
+
+  check('mergeClosingCopy falls back to the main call when the tail call produced nothing', () => {
+    const main = { price_anchor: '一杯奶茶钱', urgency: '', cta: '点下方小黄车', compliance_risks: [] };
+    assert.deepEqual(mergeClosingCopy(main, null), {
+      price_anchor: '一杯奶茶钱',
+      urgency: '',
+      cta: '点下方小黄车',
+      compliance_risks: [],
+    });
+    assert.deepEqual(mergeClosingCopy(main, { price_anchor: '', urgency: '', cta: '', compliance_risks: [] }), {
+      price_anchor: '一杯奶茶钱',
+      urgency: '',
+      cta: '点下方小黄车',
+      compliance_risks: [],
+    });
+  });
+
+  check('mergeClosingCopy never invents content that neither call found', () => {
+    const merged = mergeClosingCopy(
+      { price_anchor: '', urgency: '', cta: '', compliance_risks: [] },
+      { price_anchor: '', urgency: '', cta: '', compliance_risks: [] },
+    );
+    assert.deepEqual(merged, { price_anchor: '', urgency: '', cta: '', compliance_risks: [] });
+  });
+}
+
 async function createFrameFixtures(dir, count = 10) {
   await fsp.mkdir(dir, { recursive: true });
   const frames = [];
@@ -244,7 +412,7 @@ async function startMockOllama(handler) {
 }
 
 async function testAnalyzeAndRemixMock() {
-  console.log('\n[3] analyzeVideo() + remixScript() with mock media & mock Ollama');
+  console.log('\n[4] analyzeVideo() + remixScript() with mock media & mock Ollama');
   const fixtureDir = path.join(WORK_DIR, 'unit-frames');
   const frames = await createFrameFixtures(fixtureDir, 10);
   const workRoot = path.join(WORK_DIR, 'unit-work');
@@ -454,6 +622,118 @@ async function testAnalyzeAndRemixMock() {
   }
 }
 
+/**
+ * 末段专项调用在 analyzeVideo() 里的接线行为：
+ * 成功则覆盖主调用的 closing_copy，失败则回落主调用，且主结果照常返回。
+ */
+async function testClosingCopyIntegration() {
+  console.log('\n[5] analyzeVideo() 的 closing_copy 末段专项调用');
+  const fixtureDir = path.join(WORK_DIR, 'closing-frames');
+  const frames = await createFrameFixtures(fixtureDir, 8);
+  const workRoot = path.join(WORK_DIR, 'closing-work');
+  const TEXT_MODEL = 'mock-text-model';
+  const longManifest = () => ({
+    ...sampleManifest(frames),
+    duration_sec: 190,
+    transcript: makeLongTranscript(),
+  });
+  const runMedia = async ({ workDir }) => {
+    await fsp.writeFile(path.join(workDir, 'manifest.json'), JSON.stringify(longManifest()));
+  };
+
+  await checkAsync('the tail call gets the closing transcript and overrides the main closing_copy', async () => {
+    const calls = [];
+    const mock = await startMockOllama((body) => {
+      calls.push(body);
+      if (body.images?.length) return '[0.00s] 构图: 手持牙膏 | 字幕: 买三支试试 | 商品: 有商品';
+      if (body.prompt.includes('片尾逼单段')) {
+        return JSON.stringify({
+          price_anchor: '买三支试试',
+          urgency: '今天拍一发三',
+          cta: '点下方小黄车',
+          compliance_risks: ['七天美白十倍属夸大功效'],
+        });
+      }
+      if (body.model === TEXT_MODEL) return `\`\`\`json\n${JSON.stringify(sampleAnalysisJson())}\n\`\`\``;
+      return JSON.stringify(sampleAnalysisJson());
+    });
+    try {
+      const analysis = await analyzeVideo(
+        { input: 'https://example.com/viral.mp4', workRoot },
+        { ollamaUrl: mock.url, textModel: TEXT_MODEL, runMedia },
+      );
+
+      const closingCalls = calls.filter((c) => c.prompt.includes('片尾逼单段'));
+      assert.equal(closingCalls.length, 1, 'expected exactly one dedicated closing call');
+      assert.match(closingCalls[0].prompt, /买三支试试/, 'the closing prompt must carry the tail transcript');
+      assert.ok(!closingCalls[0].prompt.includes('第0句口播'), 'the closing prompt must not carry the whole transcript');
+      assert.equal(closingCalls[0].options.num_predict, 2048, 'the small call must use a tighter output cap');
+      assert.equal(closingCalls[0].options.num_ctx, 16384);
+
+      // 主调用的 closing_copy 是 sampleAnalysisJson() 里的「一杯奶茶钱」，
+      // 末段小调用成功后必须以小调用为准。
+      assert.equal(analysis.closing_copy.price_anchor, '买三支试试');
+      assert.equal(analysis.closing_copy.urgency, '今天拍一发三');
+      assert.equal(analysis.closing_copy.cta, '点下方小黄车');
+      assert.deepEqual(analysis.closing_copy.compliance_risks, ['七天美白十倍属夸大功效']);
+      assert.deepEqual(Object.keys(analysis.closing_copy).sort(), [
+        'compliance_risks',
+        'cta',
+        'price_anchor',
+        'urgency',
+      ]);
+    } finally {
+      await mock.close();
+    }
+  });
+
+  await checkAsync('a failing tail call falls back to the main closing_copy without sinking the analysis', async () => {
+    const calls = [];
+    const mock = await startMockOllama((body) => {
+      calls.push(body);
+      if (body.images?.length) return '[0.00s] 构图: 特写 | 字幕: 无 | 商品: 有商品';
+      if (body.prompt.includes('片尾逼单段')) return '抱歉，这一段没有可用的 JSON。';
+      if (body.model === TEXT_MODEL) return `\`\`\`json\n${JSON.stringify(sampleAnalysisJson())}\n\`\`\``;
+      return JSON.stringify(sampleAnalysisJson());
+    });
+    try {
+      const analysis = await analyzeVideo(
+        { input: 'https://example.com/viral.mp4', workRoot },
+        { ollamaUrl: mock.url, textModel: TEXT_MODEL, runMedia },
+      );
+      assert.ok(calls.some((c) => c.prompt.includes('片尾逼单段')), 'expected the dedicated closing call to run');
+      // 主结果照常返回，closing_copy 回落到主调用的值
+      assert.equal(analysis.closing_copy.price_anchor, '一杯奶茶钱');
+      assert.equal(analysis.closing_copy.urgency, '今天拍一发三');
+      assert.equal(analysis.closing_copy.cta, '点下方小黄车');
+      assert.equal(analysis.hook_3s.hook_type, '痛点');
+    } finally {
+      await mock.close();
+    }
+  });
+
+  await checkAsync('an all-empty tail reply does not fabricate a closing copy', async () => {
+    const mock = await startMockOllama((body) => {
+      if (body.images?.length) return '[0.00s] 构图: 特写 | 字幕: 无 | 商品: 无商品';
+      if (body.prompt.includes('片尾逼单段')) {
+        return JSON.stringify({ price_anchor: '', urgency: '', cta: '', compliance_risks: [] });
+      }
+      if (body.model === TEXT_MODEL) return `\`\`\`json\n${JSON.stringify(sampleAnalysisJson())}\n\`\`\``;
+      return JSON.stringify(sampleAnalysisJson());
+    });
+    try {
+      const analysis = await analyzeVideo(
+        { input: 'https://example.com/viral.mp4', workRoot },
+        { ollamaUrl: mock.url, textModel: TEXT_MODEL, runMedia },
+      );
+      // 小调用没有内容 -> 回落主调用，而不是凭空造一个
+      assert.equal(analysis.closing_copy.price_anchor, '一杯奶茶钱');
+    } finally {
+      await mock.close();
+    }
+  });
+}
+
 function getFreePort() {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
@@ -538,7 +818,7 @@ async function writeMockMediaTools(dir, frames) {
 }
 
 async function testRenderAgentHttp() {
-  console.log('\n[4] render-agent.mjs HTTP integration (/health, /analyze, /remix)');
+  console.log('\n[6] render-agent.mjs HTTP integration (/health, /analyze, /remix)');
   const fixtureDir = path.join(WORK_DIR, 'http-frames');
   const frames = await createFrameFixtures(fixtureDir, 10);
   const { pyScript, binDir } = await writeMockMediaTools(path.join(WORK_DIR, 'http-tools'), frames);
@@ -719,7 +999,9 @@ async function main() {
   try {
     testExtractJson();
     testSampleFrames();
+    testClosingCopy();
     await testAnalyzeAndRemixMock();
+    await testClosingCopyIntegration();
     await testRenderAgentHttp();
   } finally {
     await fsp.rm(WORK_DIR, { recursive: true, force: true }).catch(() => {});

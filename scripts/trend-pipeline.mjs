@@ -36,6 +36,15 @@ const DEFAULT_MEDIA_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_OLLAMA_TIMEOUT_MS = 5 * 60 * 1000;
 const PLOT_ROLES = ['立靶子', '假解决', '真问题', '落点'];
 
+/* closing_copy 末段专项抽取的参数（见 analyzeClosingCopy） */
+const CLOSING_TAIL_RATIO = 0.25; // 片尾窗口占全片比例
+const CLOSING_MIN_TAIL_SEC = 20; // 片尾窗口至少覆盖的秒数
+const CLOSING_MAX_TAIL_LINES = 40; // 片尾窗口最多带多少句
+const CLOSING_MIN_TAIL_LINES = 6; // 句数太少时按句数兜底
+const CLOSING_FIELD_MAX = 40; // 单个字段字数上限（与 JSON 重试提示词同口径）
+const CLOSING_MAX_RISKS = 4; // compliance_risks 条目上限
+const CLOSING_NUM_PREDICT = 2048; // 小任务专用输出上限（主调用仍是 8192）
+
 /* -------------------------------------------------------------------------- */
 /* JSON extraction                                                             */
 /* -------------------------------------------------------------------------- */
@@ -421,13 +430,13 @@ function mergeSourceText(manifest, sourceText) {
 /* Ollama calls                                                                */
 /* -------------------------------------------------------------------------- */
 
-export async function callOllama({ config, model, prompt, images }) {
+export async function callOllama({ config, model, prompt, images, options }) {
   const payload = {
     model,
     prompt,
     stream: false,
     think: false,
-    options: { temperature: 0.2, num_predict: 8192, num_ctx: 16384 },
+    options: { temperature: 0.2, num_predict: 8192, num_ctx: 16384, ...(options || {}) },
   };
   if (Array.isArray(images) && images.length > 0) payload.images = images;
 
@@ -463,7 +472,7 @@ export async function callOllama({ config, model, prompt, images }) {
   return typeof data.response === 'string' ? data.response : '';
 }
 
-async function generateJsonWithRetry({ prompt, config, label }) {
+async function generateJsonWithRetry({ prompt, config, label, options, parse }) {
   const models = [...new Set([config.textModel, config.visionModel].filter(Boolean))];
   const errors = [];
 
@@ -477,7 +486,7 @@ async function generateJsonWithRetry({ prompt, config, label }) {
 
       let output;
       try {
-        output = await callOllama({ config, model, prompt: attemptPrompt });
+        output = await callOllama({ config, model, prompt: attemptPrompt, options });
       } catch (error) {
         errors.push(error.message);
         config.logger?.(`${label}: ${error.message}`);
@@ -486,12 +495,13 @@ async function generateJsonWithRetry({ prompt, config, label }) {
       lastOutput = output;
 
       try {
-        const parsed = extractJson(output);
+        const parsed = parse ? parse(output) : extractJson(output);
         if (!isPlainObject(parsed)) throw new Error('expected a JSON object');
         return parsed;
       } catch (error) {
         errors.push(`${model} attempt ${attempt + 1}: ${error.message}`);
-        config.logger?.(`${label}: ${errors[errors.length - 1]}`);
+        // 把原始输出尾巴一起打出来：模型吐了什么形状的坏 JSON，只有日志能回答。
+        config.logger?.(`${label}: ${errors[errors.length - 1]} | raw: ${tailText(output, 300)}`);
       }
     }
   }
@@ -616,6 +626,80 @@ export function formatTranscriptSampled(transcript, maxLines = 30) {
     picked.push(rows[Math.min(rows.length - 1, Math.floor(i * step))]);
   }
   return formatTranscript(picked);
+}
+
+/**
+ * Pick the tail of the transcript — the closing pitch lives there.
+ *
+ * The main prompt samples the transcript down to 30 evenly spaced lines, so a
+ * 3-minute video's last 20 seconds (where the 逼单话术 sits) is usually
+ * dropped. This window is what the dedicated closing-copy call gets instead.
+ *
+ * The window is the union of "last 25% of the video" and "last N seconds", so
+ * short videos still hand over a usable chunk, and long videos keep enough
+ * context around the price anchor.
+ */
+export function selectClosingTail(transcript, durationSec, options = {}) {
+  const rows = Array.isArray(transcript) ? transcript : [];
+  if (!rows.length) return [];
+
+  const ratio = Number.isFinite(options.ratio) ? options.ratio : CLOSING_TAIL_RATIO;
+  const minSec = Number.isFinite(options.minSec) ? options.minSec : CLOSING_MIN_TAIL_SEC;
+  const maxLines = Number.isFinite(options.maxLines) ? options.maxLines : CLOSING_MAX_TAIL_LINES;
+  const minLines = Number.isFinite(options.minLines) ? options.minLines : CLOSING_MIN_TAIL_LINES;
+
+  const total = Number(durationSec) || Number(rows[rows.length - 1]?.end) || 0;
+  // 起点取两者较早的那个 = 窗口取并集：最后 25% 与最后 minSec 秒。
+  const tailStart = Math.max(0, Math.min(total * (1 - ratio), Math.max(0, total - minSec)));
+
+  const inWindow = rows.filter((seg) => Number(seg?.end ?? seg?.start ?? 0) >= tailStart);
+  let picked = inWindow.length >= minLines ? inWindow : rows.slice(-minLines);
+  if (picked.length > maxLines) {
+    // 保留窗口的最后 maxLines 句（离片尾最近的那几句才是逼单段）。
+    picked = picked.slice(-maxLines);
+  }
+  return picked;
+}
+
+/**
+ * Format the tail window for the prompt, and report where it starts so the
+ * caller can describe the window to the model.
+ */
+export function formatClosingTail(transcript, durationSec, options = {}) {
+  const rows = Array.isArray(transcript) ? transcript : [];
+  const picked = selectClosingTail(rows, durationSec, options);
+  if (!picked.length) {
+    return { text: '（片尾没有口播转录）', startSec: 0, endSec: 0, lines: 0 };
+  }
+  const startSec = Number(picked[0]?.start ?? 0);
+  const endSec = Number(picked[picked.length - 1]?.end ?? startSec);
+  return {
+    text: formatTranscript(picked),
+    startSec,
+    endSec,
+    lines: picked.length,
+  };
+}
+
+/**
+ * Keep only the keyframe notes that cover the closing window.
+ * The hard subtitle / 花字 on the last frames is where the price usually is.
+ *
+ * A vision note covers a whole batch of frames ("[11.90s、35.71s、59.52s] …"),
+ * so the line is kept when *any* of its timestamps lands in the window.
+ */
+export function selectTailVisualNotes(visualNotes, tailStartSec) {
+  // 视觉描述既可能是一整段字符串，也可能是按行给出的数组。
+  const notes = (Array.isArray(visualNotes) ? visualNotes : String(visualNotes || '').split('\n'))
+    .map((line) => String(line || '').trim())
+    .filter(Boolean);
+  const start = Number(tailStartSec) || 0;
+  const kept = notes.filter((line) => {
+    const stamps = [...line.matchAll(/([\d.]+)s/g)].map((m) => Number(m[1])).filter(Number.isFinite);
+    if (!stamps.length) return false;
+    return Math.max(...stamps) >= start;
+  });
+  return kept.join('\n');
 }
 
 function buildAnalysisPrompt({ input, manifest, visualNotes }) {
@@ -872,10 +956,17 @@ export async function analyzeVideo({ input, workRoot, sourceText } = {}, options
     // Ask for it separately (short output, no truncation) and merge it back.
     const hook = await analyzeHook3s({ manifest, visualNotes, config });
 
+    // The closing pitch lives in the last ~20s, which the main prompt's
+    // 30-line transcript sampling usually drops. Same deal as the hook:
+    // a dedicated tail-only call, merged back over the main result.
+    const closing = await analyzeClosingCopy({ manifest, visualNotes, config });
+
     const prompt = buildAnalysisPrompt({ input: url, manifest, visualNotes });
     const parsed = await generateJsonWithRetry({ prompt, config, label: 'analyze' });
     const normalized = normalizeAnalysis(parsed, { input: url, manifest });
     if (hook && hook.copy_hook) normalized.hook_3s = { ...normalized.hook_3s, ...hook };
+    // 小调用成功则以其为准，失败则保留主调用结果（合并函数内部处理）。
+    normalized.closing_copy = mergeClosingCopy(normalized.closing_copy, closing);
     return normalized;
   } finally {
     if (!config.keepWorkDir) {
@@ -933,6 +1024,198 @@ ${firstFrames || '（没有取到前3秒画面）'}
   } catch (error) {
     // A missing hook must not sink the whole analysis.
     config.logger?.(`hook_3s: ${error.message}`);
+    return null;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* closing_copy (末段专项抽取)                                                  */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Last-resort salvage: pull the closing fields straight out of the raw text.
+ *
+ * The local model is small and its JSON breaks in ways we cannot enumerate
+ * (bare arrays, a wrapper object, a half-written key). The field values are
+ * still sitting in the text, so read them out by key. A field that is not in
+ * the text stays empty — we never invent one.
+ */
+export function salvageClosingFields(output) {
+  const text = typeof output === 'string' ? output : '';
+  if (!text.trim()) return undefined;
+  const pick = (key) => {
+    // 键名可能带引号也可能不带（坏 JSON 的常见形状）。
+    const match = text.match(new RegExp(`"?${key}"?\\s*:\\s*"([^"]*)"`));
+    return match ? match[1] : '';
+  };
+  const risks = [];
+  const listMatch = text.match(/"?compliance_risks"?\s*:\s*\[([^\]]*)\]/);
+  if (listMatch) {
+    for (const item of listMatch[1].matchAll(/"([^"]*)"/g)) {
+      if (item[1].trim()) risks.push(item[1]);
+    }
+  }
+  const found = {
+    price_anchor: pick('price_anchor'),
+    urgency: pick('urgency'),
+    cta: pick('cta'),
+    compliance_risks: risks,
+  };
+  return hasClosingContent(found) || risks.length ? found : undefined;
+}
+
+/**
+ * Parse the closing-copy JSON.
+ *
+ * extractJson() already falls back to repairTruncatedJson(), but a truncated
+ * closing reply must never lose the fields that did finish — so the repair is
+ * also tried explicitly here, and a partially-recovered object is returned
+ * instead of throwing the whole reply away.
+ */
+export function parseClosingJson(output) {
+  try {
+    const parsed = extractJson(output);
+    if (isPlainObject(parsed)) return parsed;
+    // 模型偶尔把对象包成数组 —— 取第一个对象元素即可。
+    if (Array.isArray(parsed)) {
+      const first = parsed.find(isPlainObject);
+      if (first) return first;
+    }
+  } catch {
+    // fall through to the explicit repair below
+  }
+  const repaired = repairTruncatedJson(typeof output === 'string' ? output : '');
+  if (isPlainObject(repaired)) return repaired;
+  const salvaged = salvageClosingFields(output);
+  if (salvaged) return salvaged;
+  return undefined;
+}
+
+/**
+ * Normalize the closing-copy fields: Simplified Chinese by contract, hard
+ * length caps, and a bounded risk list. Never invents content — an absent
+ * field stays an empty string.
+ */
+export function normalizeClosingCopy(raw) {
+  const source = isPlainObject(raw) ? raw : {};
+  return {
+    price_anchor: trimQuote(source.price_anchor, CLOSING_FIELD_MAX),
+    urgency: trimQuote(source.urgency, CLOSING_FIELD_MAX),
+    cta: trimQuote(source.cta, CLOSING_FIELD_MAX),
+    compliance_risks: asStringArray(source.compliance_risks)
+      .slice(0, CLOSING_MAX_RISKS)
+      .map((risk) => trimQuote(risk, CLOSING_FIELD_MAX)),
+  };
+}
+
+/**
+ * A closing copy only counts as extracted when at least one of the three
+ * text fields carries content. All-empty means "the tail had no pitch" — the
+ * main call's result then stands (we never fabricate a pitch that wasn't in
+ * the video).
+ */
+export function hasClosingContent(closing) {
+  if (!isPlainObject(closing)) return false;
+  return Boolean(
+    asString(closing.price_anchor).trim() ||
+    asString(closing.urgency).trim() ||
+    asString(closing.cta).trim(),
+  );
+}
+
+/**
+ * Merge the dedicated closing call into the main analysis.
+ *
+ * The dedicated call wins for every field it actually filled (it saw the
+ * tail, the main call usually didn't). Fields it left empty fall back to the
+ * main call, and compliance risks from both are kept — a risk found anywhere
+ * in the video is still a risk.
+ */
+export function mergeClosingCopy(mainClosing, tailClosing) {
+  const main = normalizeClosingCopy(mainClosing);
+  const tail = normalizeClosingCopy(tailClosing);
+  if (!hasClosingContent(tail)) return main;
+  const risks = [...tail.compliance_risks];
+  for (const risk of main.compliance_risks) {
+    if (!risks.includes(risk)) risks.push(risk);
+  }
+  return {
+    price_anchor: tail.price_anchor || main.price_anchor,
+    urgency: tail.urgency || main.urgency,
+    cta: tail.cta || main.cta,
+    compliance_risks: risks.slice(0, CLOSING_MAX_RISKS * 2),
+  };
+}
+
+function buildClosingPrompt({ manifest, tail, tailVisual, windowSec }) {
+  const title = asString(manifest.title);
+  return `你是短视频爆款拆解专家。只分析这条视频的**片尾逼单段**（最后约 ${windowSec} 秒）。
+
+【视频标题】
+${title || '（无）'}
+
+【片尾口播转录（带时间戳，已转简体；这是全片最后 ${tail.lines} 句）】
+${tail.text}
+
+【片尾关键帧画面描述（硬字幕/花字，价格与促销常写在这里）】
+${tailVisual || '（没有取到片尾画面）'}
+
+【输出要求】
+只输出一个合法 JSON 对象，禁止 markdown 代码块、禁止任何解释文字、禁止尾随逗号。
+所有文本一律使用**简体中文**（不要繁体字）。
+每个文本字段不超过 ${CLOSING_FIELD_MAX} 字；compliance_risks 最多 ${CLOSING_MAX_RISKS} 条。
+**只摘录原片片尾真实说过的话，不要改写、不要编造**；片尾没有的字段写空字符串，compliance_risks 没有就写 []。
+严格使用以下结构（字段名不可更改）：
+{
+  "price_anchor": "价格锚定话术原文（如「一杯奶茶钱」「买三支试试」，没有则空字符串）",
+  "urgency": "稀缺/紧迫感话术原文（如「今天拍一发三」「最后一百单」，没有则空字符串）",
+  "cta": "行动号召话术原文（如「点下方小黄车」「评论区扣1」，没有则空字符串）",
+  "compliance_risks": ["绝对化用语、夸大功效、虚假承诺等风险，没有则 []"]
+}`;
+}
+
+/**
+ * Extract the closing pitch (price anchor / urgency / CTA) on its own.
+ *
+ * Same trick as analyzeHook3s(): the 逼单话术 sits in the last ~20 seconds,
+ * the main prompt samples the transcript down to 30 lines and drops it, so
+ * the model has nothing to quote and returns an empty closing_copy. Give a
+ * dedicated call just the tail of the transcript and it will actually fill
+ * the fields.
+ *
+ * Failures are swallowed on purpose — a missing closing copy must not sink
+ * the whole analysis, and we never fabricate one.
+ */
+async function analyzeClosingCopy({ manifest, visualNotes, config }) {
+  const transcript = Array.isArray(manifest.transcript) ? manifest.transcript : [];
+  const durationSec = Number(manifest.duration_sec) || 0;
+  const tail = formatClosingTail(transcript, durationSec);
+  if (!tail.lines) {
+    config.logger?.('closing_copy: 片尾没有口播转录，跳过末段抽取');
+    return null;
+  }
+  const tailVisual = selectTailVisualNotes(visualNotes, tail.startSec);
+  const windowSec = Math.max(1, Math.round(tail.endSec - tail.startSec));
+  const prompt = buildClosingPrompt({ manifest, tail, tailVisual, windowSec });
+
+  try {
+    const parsed = await generateJsonWithRetry({
+      prompt,
+      config,
+      label: 'closing_copy',
+      options: { num_predict: CLOSING_NUM_PREDICT },
+      parse: parseClosingJson,
+    });
+    const closing = normalizeClosingCopy(parsed);
+    if (!hasClosingContent(closing)) {
+      // 片尾确实没有逼单段 —— 如实返回空，不伪造。
+      config.logger?.('closing_copy: 末段抽取没有拿到逼单话术，交回主调用结果');
+      return null;
+    }
+    return closing;
+  } catch (error) {
+    // A missing closing copy must not sink the whole analysis.
+    config.logger?.(`closing_copy: ${error.message}`);
     return null;
   }
 }
