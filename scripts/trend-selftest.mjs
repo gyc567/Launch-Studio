@@ -34,6 +34,7 @@ import {
   selectTailVisualNotes,
   parseClosingJson,
   normalizeClosingCopy,
+  filterClosingBySignal,
   mergeClosingCopy,
   DEFAULT_TEXT_MODEL,
   DEFAULT_VISION_MODEL,
@@ -315,13 +316,40 @@ function testClosingCopy() {
     assert.deepEqual(Object.keys(normalized).sort(), ['compliance_risks', 'cta', 'price_anchor', 'urgency']);
   });
 
+  // 2026-12-19 真实批量回归：模型会把片尾的普通台词当逼单话术
+  // （真实样本：「对要带电脑过来。然后第四」被当成 price_anchor）。
+  check('filterClosingBySignal drops closing fields without pitch signals', () => {
+    const normalized = filterClosingBySignal({
+      price_anchor: '对要带电脑过来。然后第四',
+      urgency: '他特别的认真',
+      cta: '我们下期再见',
+      compliance_risks: [],
+    });
+    assert.equal(normalized.price_anchor, '', 'plain dialogue must not survive as a price anchor');
+    assert.equal(normalized.urgency, '', 'plain dialogue must not survive as urgency');
+    assert.equal(normalized.cta, '', 'plain dialogue must not survive as a CTA');
+  });
+
+  check('filterClosingBySignal keeps real pitch lines that carry signals', () => {
+    const normalized = filterClosingBySignal({
+      price_anchor: '买三支试试',
+      urgency: '最后一百单',
+      cta: '点下方小黄车',
+      compliance_risks: ['功效夸大'],
+    });
+    assert.equal(normalized.price_anchor, '买三支试试');
+    assert.equal(normalized.urgency, '最后一百单');
+    assert.equal(normalized.cta, '点下方小黄车');
+    assert.deepEqual(normalized.compliance_risks, ['功效夸大']);
+  });
+
   check('mergeClosingCopy lets the tail call win but keeps main-only fields', () => {
     const merged = mergeClosingCopy(
       { price_anchor: '主调用价格锚', urgency: '', cta: '主调用CTA', compliance_risks: ['主风险'] },
-      { price_anchor: '片尾价格锚', urgency: '片尾紧迫感', cta: '', compliance_risks: ['片尾风险'] },
+      { price_anchor: '片尾买三支试试', urgency: '最后一百单', cta: '', compliance_risks: ['片尾风险'] },
     );
-    assert.equal(merged.price_anchor, '片尾价格锚');
-    assert.equal(merged.urgency, '片尾紧迫感');
+    assert.equal(merged.price_anchor, '片尾买三支试试');
+    assert.equal(merged.urgency, '最后一百单');
     assert.equal(merged.cta, '主调用CTA', 'an empty tail field must fall back to the main call');
     assert.ok(merged.compliance_risks.includes('片尾风险'));
     assert.ok(merged.compliance_risks.includes('主风险'));

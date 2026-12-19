@@ -871,21 +871,19 @@ export async function listAccounts(
 ): Promise<TrendSeedAccount[]> {
   const db = env.RATE_LIMIT_DB
   if (!db || !profileId) return []
-  try {
-    await ensureSchema(db)
-    const { results } = await db
-      .prepare(
-        `SELECT ${ACCOUNT_COLUMNS}
+  // 查询失败必须如实抛出去 —— 静默返回空数组会让「数据库坏了」看起来像「一个种子账号都没有」。
+  // 上层 handler 会转成 500 + 真实错误消息（account_write_failed）。
+  await ensureSchema(db)
+  const { results } = await db
+    .prepare(
+      `SELECT ${ACCOUNT_COLUMNS}
          FROM ${ACCOUNTS_TABLE}
          WHERE profile_id = ?
          ORDER BY created_at DESC, id DESC`,
-      )
-      .bind(profileId)
-      .all<TrendSeedAccount>()
-    return results.map(mapAccountRow)
-  } catch {
-    return []
-  }
+    )
+    .bind(profileId)
+    .all<TrendSeedAccount>()
+  return results.map(mapAccountRow)
 }
 
 export async function getAccount(

@@ -86,6 +86,96 @@ def download_douyin_share(source: str, work_dir: Path) -> tuple[Path, str, str] 
     return out_path.resolve(), title, "douyin"
 
 
+def _video_is_playable(path: Path) -> bool:
+    """能否从文件里解出视频流和音频流。
+
+    只看文件大小会漏掉抖音那种「加密转码流」：大小正常，ffprobe 报
+    `non-existing PPS 2 referenced` / `Prediction is not allowed in AAC-LC`，
+    下游 ffmpeg 抽音频会整条失败。
+    """
+    import subprocess
+
+    try:
+        proc = subprocess.run(
+            [
+                "ffprobe", "-v", "error",
+                "-show_entries", "stream=codec_type",
+                "-of", "csv=p=0", str(path),
+            ],
+            capture_output=True, text=True, timeout=60,
+        )
+    except Exception:
+        return False
+    if proc.returncode != 0:
+        return False
+    kinds = {line.strip() for line in proc.stdout.splitlines() if line.strip()}
+    return "video" in kinds and "audio" in kinds
+
+
+def download_douyin_catbus(source: str, work_dir: Path) -> tuple[Path, str, str] | None:
+    """用本机 catbus-cli（已登录态）下载抖音视频。失败返回 None 继续兜底。
+
+    2026-12-19 实测：有些视频的 iesdouyin 分享页里根本没有 play_addr
+    （免登录解析拿不到），此时 yt-dlp 又必须要有 cookie 才会报错退出。
+    catbus 走的是登录态的 web 接口，能把这类视频下载下来。
+    """
+    import json
+    import re
+    import shutil
+    import subprocess
+
+    binary = shutil.which("catbus") or str(Path.home() / ".hermes/node/bin/catbus")
+    if not Path(binary).exists():
+        return None
+
+    match = re.search(r"/(?:video|note)/(\d+)", source) or re.search(r"modal_id=(\d+)", source)
+    if not match:
+        return None
+    aweme_id = match.group(1)
+
+    target_dir = work_dir / "catbus"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        proc = subprocess.run(
+            [binary, "douyin", "item", "download", aweme_id, "--dir", str(target_dir)],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+    except Exception as exc:
+        log(f"→ catbus 下载未成功：{exc}")
+        return None
+    if proc.returncode != 0:
+        log(f"→ catbus 下载未成功（exit {proc.returncode}）")
+        return None
+
+    try:
+        payload = json.loads(proc.stdout.strip().splitlines()[-1])
+    except Exception:
+        payload = None
+    files = (payload or {}).get("data") or []
+    videos = [f for f in files if isinstance(f, dict) and f.get("path") and str(f.get("path")).endswith(".mp4")]
+    if not videos:
+        log("→ catbus 未返回可用视频文件")
+        return None
+
+    out_path = work_dir / "video.mp4"
+    shutil.move(videos[0]["path"], out_path)
+    if out_path.stat().st_size < 100_000:
+        log("→ catbus 下载内容不是有效视频")
+        out_path.unlink(missing_ok=True)
+        return None
+    # 完整性校验：抖音对部分视频只提供加密/损坏的转码流，下载下来能过大小检查，
+    # 但 ffprobe 解不出流、ffmpeg 抽音频会报一堆 AAC 解码错误 —— 那种文件必须当场丢掉，
+    # 不能推给下游去产生误导性的报错。
+    if not _video_is_playable(out_path):
+        log("→ catbus 下载的文件无法解码（源流加密或损坏），丢弃")
+        out_path.unlink(missing_ok=True)
+        return None
+    log(f"→ catbus 登录态下载成功：{aweme_id}")
+    return out_path.resolve(), f"douyin-{aweme_id}", "douyin"
+
+
 def resolve_video(source: str, work_dir: Path) -> tuple[Path, str, str]:
     """返回 (视频路径, 标题, 平台)。"""
     local = Path(source).expanduser()
@@ -104,7 +194,14 @@ def resolve_video(source: str, work_dir: Path) -> tuple[Path, str, str]:
             if result:
                 return result
         except Exception as exc:
-            log(f"→ 分享页免登录解析未成功，回退 yt-dlp：{exc}")
+            log(f"→ 分享页免登录解析未成功，尝试下一条通道：{exc}")
+        # 免登录拿不到 play_addr 时，用本机 catbus 登录态下载。
+        try:
+            result = download_douyin_catbus(source, work_dir)
+            if result:
+                return result
+        except Exception as exc:
+            log(f"→ catbus 通道未成功，回退 yt-dlp：{exc}")
 
     out_tpl = str(work_dir / "video.%(ext)s")
     cmd = [

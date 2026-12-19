@@ -1096,6 +1096,57 @@ export function parseClosingJson(output) {
  * length caps, and a bounded risk list. Never invents content — an absent
  * field stays an empty string.
  */
+/**
+ * 价格锚定 / 紧迫感 / CTA 的信号词。
+ *
+ * 2026-12-19 真实批量回归抓到：模型会拿片尾的**普通台词**冒充逼单话术
+ * （实测把「对要带电脑过来。然后第四」当成 price_anchor）。
+ * 提示词已经要求「没有就留空」，但模型仍倾向「必须填点什么」——
+ * 所以代码层再兜一道：字段里没有对应信号词，就当没抽到。
+ *
+ * 宁可留空，也不给用户一个编出来的逼单话术。
+ */
+const PRICE_ANCHOR_SIGNALS = [
+  '元', '块', '钱', '价', '折', '券', '优惠', '到手', '立减', '补贴', '免', '送',
+  '¥', '￥', '$', '一支', '一盒', '一袋', '一件', '一次', '试用', '买', '拍', '下单',
+  '链接', '橱窗', '小黄车', '性价比', '成本', '花了',
+];
+const URGENCY_SIGNALS = [
+  '最后', '仅剩', '限时', '今天', '今晚', '马上', '赶紧', '抓紧', '快抢', '抢',
+  '售罄', '手慢', '错过', '倒计时', '截止', '过期', '恢复原价', '涨价', '库存',
+  '就这', '错过不再', '最后一天', '最后几',
+];
+const CTA_SIGNALS = [
+  '点击', '点下方', '点小黄车', '小黄车', '购物车', '橱窗', '评论区', '主页', '私信',
+  '关注', '下单', '链接', '加购', '扣1', '扣个1', '截图', '左下角', '下方链接', '下方',
+  '评论区扣', '主页链接', '点击下方',
+];
+
+function hasSignal(text, signals) {
+  const value = String(text || '');
+  if (!value.trim()) return false;
+  return signals.some((signal) => value.includes(signal));
+}
+
+/**
+ * 只保留「像逼单话术」的字段；不像的一律清空。
+ * 导出供测试直接验证。
+ */
+export function filterClosingBySignal(closing) {
+  const source = isPlainObject(closing) ? closing : {};
+  const price = trimQuote(source.price_anchor, CLOSING_FIELD_MAX);
+  const urgency = trimQuote(source.urgency, CLOSING_FIELD_MAX);
+  const cta = trimQuote(source.cta, CLOSING_FIELD_MAX);
+  return {
+    price_anchor: hasSignal(price, PRICE_ANCHOR_SIGNALS) ? price : '',
+    urgency: hasSignal(urgency, URGENCY_SIGNALS) ? urgency : '',
+    cta: hasSignal(cta, CTA_SIGNALS) ? cta : '',
+    compliance_risks: asStringArray(source.compliance_risks)
+      .slice(0, CLOSING_MAX_RISKS)
+      .map((risk) => trimQuote(risk, CLOSING_FIELD_MAX)),
+  };
+}
+
 export function normalizeClosingCopy(raw) {
   const source = isPlainObject(raw) ? raw : {};
   return {
@@ -1132,8 +1183,10 @@ export function hasClosingContent(closing) {
  * in the video is still a risk.
  */
 export function mergeClosingCopy(mainClosing, tailClosing) {
+  // 主调用有完整上下文和更严格的提示词，不做信号过滤；
+  // 末段小调用是「模型乱填」的高风险处，必须过信号过滤（宁可留空也不给错的话术）。
   const main = normalizeClosingCopy(mainClosing);
-  const tail = normalizeClosingCopy(tailClosing);
+  const tail = filterClosingBySignal(normalizeClosingCopy(tailClosing));
   if (!hasClosingContent(tail)) return main;
   const risks = [...tail.compliance_risks];
   for (const risk of main.compliance_risks) {
@@ -1165,6 +1218,9 @@ ${tailVisual || '（没有取到片尾画面）'}
 所有文本一律使用**简体中文**（不要繁体字）。
 每个文本字段不超过 ${CLOSING_FIELD_MAX} 字；compliance_risks 最多 ${CLOSING_MAX_RISKS} 条。
 **只摘录原片片尾真实说过的话，不要改写、不要编造**；片尾没有的字段写空字符串，compliance_risks 没有就写 []。
+⚠️ **片尾通篇没有价格/促销/稀缺/购买引导的话，三个字段必须全部写成空字符串**。
+片尾的普通台词（叙述、总结、闲聊、剧情对白）**不是**逼单话术，绝对不要拿来填这三个字段。
+宁可三个字段全空，也不要填一句片尾的普通台词。
 严格使用以下结构（字段名不可更改）：
 {
   "price_anchor": "价格锚定话术原文（如「一杯奶茶钱」「买三支试试」，没有则空字符串）",
@@ -1206,7 +1262,7 @@ async function analyzeClosingCopy({ manifest, visualNotes, config }) {
       options: { num_predict: CLOSING_NUM_PREDICT },
       parse: parseClosingJson,
     });
-    const closing = normalizeClosingCopy(parsed);
+    const closing = filterClosingBySignal(normalizeClosingCopy(parsed));
     if (!hasClosingContent(closing)) {
       // 片尾确实没有逼单段 —— 如实返回空，不伪造。
       config.logger?.('closing_copy: 末段抽取没有拿到逼单话术，交回主调用结果');
