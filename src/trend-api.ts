@@ -345,6 +345,7 @@ async function trendAnalyzeHandler(
         body: JSON.stringify({ url: videoUrl, sourceText }),
       },
       ANALYZE_TIMEOUT_MS,
+      env.RENDER_AGENT_TOKEN,
     )
     payload = await readAgentPayload(response)
     if (!response.ok) {
@@ -593,6 +594,7 @@ async function trendRemixHandler(
         }),
       },
       REMIX_TIMEOUT_MS,
+      env.RENDER_AGENT_TOKEN,
     )
     const payload = await readAgentPayload(response)
     if (!response.ok || agentFailed(payload)) {
@@ -713,6 +715,7 @@ async function trendProduceHandler(
           body: JSON.stringify({ analysis: analysisRecord.analysis, product: productPayload }),
         },
         REMIX_TIMEOUT_MS,
+        env.RENDER_AGENT_TOKEN,
       )
       const payload = await readAgentPayload(response)
       if (!response.ok || agentFailed(payload)) {
@@ -754,6 +757,7 @@ async function trendProduceHandler(
         }),
       },
       PRODUCE_TIMEOUT_MS,
+      env.RENDER_AGENT_TOKEN,
     )
     payload = await readAgentPayload(response)
     if (!response.ok || agentFailed(payload)) {
@@ -881,7 +885,9 @@ async function trendJobHandler(
     const range = request.headers.get('range')
     if (range) init.headers = { Range: range }
     try {
-      const response = await agentFetch(`${agent}${agentPath}`, init, PRODUCE_FILE_TIMEOUT_MS)
+      const response = await agentFetch(`${agent}${agentPath}`, init, PRODUCE_FILE_TIMEOUT_MS,
+        env.RENDER_AGENT_TOKEN,
+      )
       if (response.status === 404) {
         return json({ error: 'output_not_found', message: '成片产物还没生成。' }, 404, headers)
       }
@@ -912,6 +918,7 @@ async function trendJobHandler(
       `${agent}/produce/${encodeURIComponent(agentJobId)}`,
       { method: 'GET' },
       PRODUCE_STATUS_TIMEOUT_MS,
+      env.RENDER_AGENT_TOKEN,
     )
     const payload = await readAgentPayload(response)
     live = response.ok
@@ -1134,6 +1141,7 @@ async function trendFeedRefreshHandler(
         }),
       },
       FEED_REFRESH_TIMEOUT_MS,
+      env.RENDER_AGENT_TOKEN,
     )
     payload = await readAgentPayload(response)
     if (!response.ok || agentFailed(payload)) {

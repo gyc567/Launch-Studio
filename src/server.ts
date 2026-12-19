@@ -31,6 +31,8 @@ interface Env extends AdminEnv, RateLimitEnv, TurnstileEnv {
   SITE_URL?: string
   /** 渲染机地址（scripts/render-agent.mjs），默认 http://127.0.0.1:8788 */
   RENDER_AGENT_URL?: string
+  /** 渲染机鉴权 token（公网部署必配；不配则渲染机不鉴权） */
+  RENDER_AGENT_TOKEN?: string
   /** DailyHotApi 地址（可选，默认 https://dailyhot-api.vercel.app） */
   TREND_DAILYHOT_BASE?: string
   /** 是否显示订阅/购买入口（默认隐藏：接入 A7s.ai 后由平台统一处理） */

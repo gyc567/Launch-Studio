@@ -16,6 +16,7 @@
  */
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
@@ -36,6 +37,8 @@ import {
   normalizeClosingCopy,
   filterClosingBySignal,
   mergeClosingCopy,
+  callOllama,
+  resolveConfig,
   DEFAULT_TEXT_MODEL,
   DEFAULT_VISION_MODEL,
 } from './trend-pipeline.mjs';
@@ -983,6 +986,426 @@ async function testRenderAgentHttp() {
   }
 }
 
+/* -------------------------------------------------------------------------- */
+/* [7] provider 切换：云 ASR / 云 LLM                                          */
+/* -------------------------------------------------------------------------- */
+
+const PROJECT_ROOT = path.resolve(HERE, '..');
+
+// 云 ASR 模拟返回的整段文本（没有时间戳，必须自己分句 + 摊时间）
+const CLOUD_ASR_TEXT =
+  '姐妹们注意了！刷完牙千万别漱口，不然牙釉质会被冲掉。' +
+  '这是最新的usmile色修牙膏，直播间19.9拍一发三！' +
+  '今天最后一百单，手慢真的没有了。' +
+  '点下方小黄车。';
+
+// 驱动真实 trend_media.py 的云 ASR 路径（造一段 16kHz 单声道 wav 当输入）
+const ASR_DRIVER = [
+  'import json, math, os, struct, sys, wave',
+  'sys.path.insert(0, os.environ["TREND_TEST_SCRIPTS_DIR"])',
+  'import trend_media as tm',
+  'audio_path = os.environ["TREND_TEST_AUDIO"]',
+  'duration = float(os.environ["TREND_TEST_DURATION"])',
+  'with wave.open(audio_path, "wb") as w:',
+  '    w.setnchannels(1)',
+  '    w.setsampwidth(2)',
+  '    w.setframerate(16000)',
+  '    w.writeframes(b"".join(struct.pack("<h", int(2000 * math.sin(i * 0.05))) for i in range(int(16000 * duration))))',
+  'out = {"provider": tm.resolve_asr_provider()}',
+  'try:',
+  '    out["ok"] = True',
+  '    out["segments"] = tm.transcribe(audio_path, "medium", duration)',
+  'except Exception as exc:',
+  '    out["ok"] = False',
+  '    out["error"] = str(exc)',
+  'print(json.dumps(out, ensure_ascii=False))',
+].join('\n');
+
+// 只验证分派（不加载 mlx_whisper，也不发网络请求）
+const ASR_DISPATCH_DRIVER = [
+  'import json, os, sys',
+  'sys.path.insert(0, os.environ["TREND_TEST_SCRIPTS_DIR"])',
+  'import trend_media as tm',
+  'calls = []',
+  'tm.transcribe_local = lambda audio, model: (calls.append("local:" + str(model)) or [{"start": 0.0, "end": 1.0, "text": "local"}])',
+  'tm.transcribe_cloud = lambda audio, duration=0.0: (calls.append("cloud:" + str(duration)) or [{"start": 0.0, "end": 1.0, "text": "cloud"}])',
+  'out = {"provider": tm.resolve_asr_provider(), "calls": []}',
+  'try:',
+  '    out["segments"] = tm.transcribe("audio.wav", "medium", 5.0)',
+  '    out["calls"] = calls',
+  '    out["ok"] = True',
+  'except Exception as exc:',
+  '    out["ok"] = False',
+  '    out["error"] = str(exc)',
+  'print(json.dumps(out, ensure_ascii=False))',
+].join('\n');
+
+function findPythonBin() {
+  const venv = path.join(PROJECT_ROOT, '.venv-trend', 'bin', 'python');
+  if (fs.existsSync(venv)) return venv;
+  return 'python3';
+}
+
+function runPython(script, env, { timeoutMs = 120000 } = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(findPythonBin(), ['-c', script], {
+      env: { ...process.env, ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk.toString(); });
+    child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
+    const timer = setTimeout(() => { child.kill('SIGKILL'); }, timeoutMs);
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      resolve({ code: -1, stdout, stderr: String(error?.message || error) });
+    });
+  });
+}
+
+function parsePythonJson(result) {
+  const lines = String(result.stdout || '').trim().split('\n').filter(Boolean);
+  const last = lines[lines.length - 1] || '';
+  try {
+    return JSON.parse(last);
+  } catch {
+    throw new Error(`Python 输出不是 JSON：${last || result.stderr}`);
+  }
+}
+
+/** 模拟 OpenAI 兼容的云 ASR 端点（multipart 上传 → { text }）。 */
+async function startMockCloudAsr(responder) {
+  const requests = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const raw = Buffer.concat(chunks);
+    // multipart 是二进制，用 latin1 读才不会破坏字节（搜字段名够用）
+    const body = raw.toString('latin1');
+    requests.push({ url: req.url, method: req.method, headers: req.headers, body, size: raw.length });
+    const result = await responder({ body, headers: req.headers, url: req.url });
+    res.writeHead(result?.status || 200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(result?.body ?? { text: '' }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  return {
+    url: `http://127.0.0.1:${port}`,
+    requests,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+function jsonResponse(payload, status = 200) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+async function testCloudProviders() {
+  console.log('\n[7] provider 切换：云 ASR / 云 LLM');
+
+  const audioDir = path.join(WORK_DIR, 'cloud-asr');
+  await fsp.mkdir(audioDir, { recursive: true });
+  const audioPath = path.join(audioDir, 'audio.wav');
+
+  await checkAsync('cloud ASR 把整段文本切成与 local 一致的句级结构（start/end/text）', async () => {
+    const mock = await startMockCloudAsr(() => ({ body: { text: CLOUD_ASR_TEXT } }));
+    try {
+      const result = await runPython(ASR_DRIVER, {
+        TREND_TEST_SCRIPTS_DIR: HERE,
+        TREND_TEST_AUDIO: audioPath,
+        TREND_TEST_DURATION: '3',
+        TREND_ASR_PROVIDER: 'cloud',
+        TREND_ASR_CLOUD_URL: `${mock.url}/v1/audio/transcriptions`,
+        TREND_ASR_CLOUD_KEY: 'sk-test-asr',
+        TREND_ASR_CLOUD_MODEL: 'whisper-1',
+      });
+      const payload = parsePythonJson(result);
+      assert.equal(payload.ok, true, `云 ASR 失败：${payload.error || result.stderr}`);
+      assert.equal(payload.provider, 'cloud');
+      const segments = payload.segments;
+      assert.ok(Array.isArray(segments), 'segments 必须是数组');
+      assert.equal(segments.length, 5, `期望 5 句，实际 ${segments.length}`);
+      for (const seg of segments) {
+        assert.equal(typeof seg.start, 'number');
+        assert.equal(typeof seg.end, 'number');
+        assert.equal(typeof seg.text, 'string');
+        assert.ok(seg.start >= 0 && seg.end > seg.start, `时间戳不合法：${JSON.stringify(seg)}`);
+        assert.ok(seg.text.trim().length > 0, '空句不能进 manifest');
+      }
+      // 时间轴单调递增，末句盖到音频末尾
+      for (let i = 1; i < segments.length; i += 1) {
+        assert.ok(segments[i].start >= segments[i - 1].end - 0.011, '时间戳必须单调递增');
+      }
+      assert.ok(
+        Math.abs(segments[segments.length - 1].end - 3) < 0.05,
+        `末句 end 应贴近音频时长，实际 ${segments[segments.length - 1].end}`,
+      );
+      // 文本一个字都不能丢
+      const joined = segments.map((s) => s.text).join('').replace(/\s+/g, '');
+      assert.equal(joined, CLOUD_ASR_TEXT.replace(/\s+/g, ''));
+      // 下游（formatTranscriptSampled / selectClosingTail）拿到的结构与 local 一致
+      const sampled = formatTranscriptSampled(segments);
+      assert.match(sampled, /\[0\.00-\d+\.\d+s\]/, '抽样后应保留 [start-end s] 时间戳');
+      assert.match(sampled, /姐妹们注意了/);
+      const tail = selectClosingTail(segments, 3);
+      assert.ok(tail.length > 0, '片尾窗口应能选到句子');
+      assert.equal(tail[tail.length - 1].text, segments[segments.length - 1].text);
+      // 请求必须是 multipart：文件字段 + model 字段
+      assert.equal(mock.requests.length, 1, '应当只发一次转录请求');
+      const req = mock.requests[0];
+      assert.equal(req.url, '/v1/audio/transcriptions');
+      assert.match(req.headers['content-type'], /multipart\/form-data; boundary=/);
+      assert.match(req.body, /name="file"; filename="audio\.wav"/);
+      assert.match(req.body, /name="model"/);
+      assert.match(req.body, /whisper-1/);
+      assert.equal(req.headers.authorization, 'Bearer sk-test-asr');
+    } finally {
+      await mock.close();
+    }
+  });
+
+  await checkAsync('cloud ASR 缺 key 时明确报错，不静默回落 local', async () => {
+    const mock = await startMockCloudAsr(() => ({ body: { text: CLOUD_ASR_TEXT } }));
+    try {
+      const result = await runPython(ASR_DRIVER, {
+        TREND_TEST_SCRIPTS_DIR: HERE,
+        TREND_TEST_AUDIO: audioPath,
+        TREND_TEST_DURATION: '3',
+        TREND_ASR_PROVIDER: 'cloud',
+        TREND_ASR_CLOUD_URL: `${mock.url}/v1/audio/transcriptions`,
+        TREND_ASR_CLOUD_KEY: '',
+        TREND_ASR_CLOUD_MODEL: 'whisper-1',
+      });
+      const payload = parsePythonJson(result);
+      assert.equal(payload.ok, false, '缺 key 必须报错，不能回落 local');
+      assert.match(payload.error, /cloud_asr_key_missing/);
+      assert.doesNotMatch(payload.error, /mlx_whisper/, '不能偷偷去跑本机 whisper');
+      assert.equal(mock.requests.length, 0, '缺配置时不该发出任何请求');
+    } finally {
+      await mock.close();
+    }
+  });
+
+  await checkAsync('cloud ASR 缺 URL 时明确报错 cloud_asr_url_missing', async () => {
+    const mock = await startMockCloudAsr(() => ({ body: { text: CLOUD_ASR_TEXT } }));
+    try {
+      const result = await runPython(ASR_DRIVER, {
+        TREND_TEST_SCRIPTS_DIR: HERE,
+        TREND_TEST_AUDIO: audioPath,
+        TREND_TEST_DURATION: '3',
+        TREND_ASR_PROVIDER: 'cloud',
+        TREND_ASR_CLOUD_URL: '',
+        TREND_ASR_CLOUD_KEY: 'sk-test-asr',
+        TREND_ASR_CLOUD_MODEL: 'whisper-1',
+      });
+      const payload = parsePythonJson(result);
+      assert.equal(payload.ok, false);
+      assert.match(payload.error, /cloud_asr_url_missing/);
+      assert.equal(mock.requests.length, 0);
+    } finally {
+      await mock.close();
+    }
+  });
+
+  await checkAsync('ASR provider 缺省是 local，切换到 cloud 才走云端', async () => {
+    const localEnv = {
+      TREND_TEST_SCRIPTS_DIR: HERE,
+      TREND_ASR_PROVIDER: '',
+      TREND_ASR_CLOUD_URL: '',
+      TREND_ASR_CLOUD_KEY: '',
+    };
+    const local = parsePythonJson(await runPython(ASR_DISPATCH_DRIVER, localEnv));
+    assert.equal(local.ok, true, local.error);
+    assert.equal(local.provider, 'local');
+    assert.deepEqual(local.calls, ['local:medium'], '缺省必须走本机 mlx_whisper 路径');
+
+    const cloud = parsePythonJson(await runPython(ASR_DISPATCH_DRIVER, {
+      ...localEnv,
+      TREND_ASR_PROVIDER: 'cloud',
+      TREND_ASR_CLOUD_URL: 'https://api.example.com/v1',
+      TREND_ASR_CLOUD_KEY: 'sk-test',
+    }));
+    assert.equal(cloud.ok, true, cloud.error);
+    assert.equal(cloud.provider, 'cloud');
+    assert.deepEqual(cloud.calls, ['cloud:5.0'], '切到 cloud 必须走云端路径');
+  });
+
+  await checkAsync('LLM provider 缺省是 ollama，非法值明确报错', () => {
+    const saved = process.env.TREND_LLM_PROVIDER;
+    delete process.env.TREND_LLM_PROVIDER;
+    try {
+      assert.equal(resolveConfig({}).llmProvider, 'ollama', '缺省必须是 ollama');
+      assert.throws(() => resolveConfig({ llmProvider: 'gemini' }), /llm_provider_invalid/);
+    } finally {
+      if (saved === undefined) delete process.env.TREND_LLM_PROVIDER;
+      else process.env.TREND_LLM_PROVIDER = saved;
+    }
+  });
+
+  await checkAsync('openai provider 缺 url/key/model 时明确报错，不回落 ollama', () => {
+    assert.throws(
+      () => resolveConfig({ llmProvider: 'openai', llmCloudModel: 'm' }),
+      /llm_cloud_url_missing/,
+    );
+    assert.throws(
+      () => resolveConfig({ llmProvider: 'openai', llmCloudUrl: 'https://x/v1', llmCloudModel: 'm' }),
+      /llm_cloud_key_missing/,
+    );
+    assert.throws(
+      () => resolveConfig({ llmProvider: 'openai', llmCloudUrl: 'https://x/v1', llmCloudKey: 'k' }),
+      /llm_cloud_model_missing/,
+    );
+  });
+
+  await checkAsync('openai LLM 的响应从 choices[0].message.content 解析', async () => {
+    const calls = [];
+    const config = resolveConfig({
+      llmProvider: 'openai',
+      llmCloudUrl: 'https://api.example.com/v1',
+      llmCloudKey: 'sk-test',
+      llmCloudModel: 'gpt-4o-mini',
+      fetchFn: async (url, init) => {
+        calls.push({ url, init });
+        return jsonResponse({ choices: [{ message: { role: 'assistant', content: '{"ok":true}' } }] });
+      },
+    });
+    const out = await callOllama({ config, model: 'ignored-model', prompt: 'hello' });
+    assert.equal(out, '{"ok":true}');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'https://api.example.com/v1/chat/completions');
+    assert.equal(calls[0].init.headers.Authorization, 'Bearer sk-test');
+    const body = JSON.parse(calls[0].init.body);
+    assert.equal(body.model, 'gpt-4o-mini');
+    assert.equal(body.stream, false);
+    assert.equal(body.max_tokens, 8192, 'max_tokens 必须给足（对齐 num_predict 默认 8192）');
+    assert.equal(body.temperature, 0.2);
+    assert.deepEqual(body.messages, [{ role: 'user', content: 'hello' }]);
+  });
+
+  await checkAsync('openai LLM 的多模态 body 是 messages[0].content 数组（text + image_url）', async () => {
+    const calls = [];
+    const config = resolveConfig({
+      llmProvider: 'openai',
+      llmCloudUrl: 'https://api.example.com/v1/',
+      llmCloudKey: 'sk-test',
+      llmCloudModel: 'gpt-4o-mini',
+      fetchFn: async (url, init) => {
+        calls.push({ url, init });
+        return jsonResponse({ choices: [{ message: { content: 'ok' } }] });
+      },
+    });
+    await callOllama({
+      config,
+      model: 'ignored-model',
+      prompt: '描述这张图',
+      images: ['QUJD', 'data:image/png;base64,WFla'],
+      options: { num_predict: 2048, temperature: 0.1 },
+    });
+    assert.equal(calls[0].url, 'https://api.example.com/v1/chat/completions', '结尾斜杠要归一化');
+    const body = JSON.parse(calls[0].init.body);
+    assert.equal(body.messages.length, 1);
+    assert.equal(body.messages[0].role, 'user');
+    assert.deepEqual(body.messages[0].content[0], { type: 'text', text: '描述这张图' });
+    assert.deepEqual(body.messages[0].content[1], {
+      type: 'image_url',
+      image_url: { url: 'data:image/jpeg;base64,QUJD' },
+    });
+    assert.deepEqual(body.messages[0].content[2], {
+      type: 'image_url',
+      image_url: { url: 'data:image/png;base64,WFla' },
+    });
+    assert.equal(body.max_tokens, 2048, 'num_predict 要映射成 max_tokens');
+    assert.equal(body.temperature, 0.1);
+  });
+
+  await checkAsync('切到 openai 不影响 ollama 路径：请求仍打 /api/generate 且 payload 不变', async () => {
+    const saved = process.env.TREND_LLM_PROVIDER;
+    delete process.env.TREND_LLM_PROVIDER;
+    try {
+      const calls = [];
+      const config = resolveConfig({
+        fetchFn: async (url, init) => {
+          calls.push({ url, init });
+          return jsonResponse({ model: 'm', response: 'local-ok', done: true });
+        },
+      });
+      assert.equal(config.llmProvider, 'ollama');
+      const out = await callOllama({ config, model: 'm', prompt: 'p', images: ['QQ=='] });
+      assert.equal(out, 'local-ok');
+      assert.equal(calls[0].url, `${config.ollamaUrl}/api/generate`);
+      const body = JSON.parse(calls[0].init.body);
+      assert.equal(body.model, 'm');
+      assert.equal(body.prompt, 'p');
+      assert.equal(body.stream, false);
+      assert.equal(body.think, false);
+      assert.equal(body.options.num_predict, 8192);
+      assert.equal(body.options.num_ctx, 16384);
+      assert.deepEqual(body.images, ['QQ==']);
+      assert.equal(body.messages, undefined, 'ollama 路径不能出现 openai 字段');
+    } finally {
+      if (saved === undefined) delete process.env.TREND_LLM_PROVIDER;
+      else process.env.TREND_LLM_PROVIDER = saved;
+    }
+  });
+
+  await checkAsync('analyzeVideo 在 openai provider 下端到端跑通（多模态 + JSON 重试不变）', async () => {
+    const calls = [];
+    const frames = await createFrameFixtures(path.join(WORK_DIR, 'cloud-frames'), 4);
+    const options = {
+      llmProvider: 'openai',
+      llmCloudUrl: 'https://api.example.com/v1',
+      llmCloudKey: 'sk-test',
+      llmCloudModel: 'gpt-4o-mini',
+      fetchFn: async (url, init) => {
+        const body = JSON.parse(init.body);
+        calls.push({ url, body });
+        const content = body.messages[0].content;
+        const text = typeof content === 'string'
+          ? content
+          : content.map((part) => part.text || '').join('\n');
+        const payload = text.includes('二创带货短视频剧本')
+          ? sampleRemixJson()
+          : sampleAnalysisJson();
+        return jsonResponse({
+          choices: [{ message: { role: 'assistant', content: JSON.stringify(payload) } }],
+        });
+      },
+      runMedia: async ({ workDir }) => {
+        await fsp.writeFile(
+          path.join(workDir, 'manifest.json'),
+          JSON.stringify(sampleManifest(frames)),
+        );
+      },
+    };
+    const analysis = await analyzeVideo(
+      { input: 'https://example.com/viral.mp4', workRoot: path.join(WORK_DIR, 'cloud-work') },
+      options,
+    );
+    assert.ok(calls.length >= 3, `应当有多次 LLM 调用，实际 ${calls.length}`);
+    for (const call of calls) {
+      assert.equal(call.url, 'https://api.example.com/v1/chat/completions');
+      assert.equal(call.body.model, 'gpt-4o-mini');
+      assert.equal(call.body.stream, false);
+    }
+    const visionCall = calls.find((c) => Array.isArray(c.body.messages[0].content));
+    assert.ok(visionCall, '应当有一次多模态（带图）调用');
+    assert.ok(
+      visionCall.body.messages[0].content.some((p) => p.type === 'image_url'),
+      '多模态调用必须带 image_url 段',
+    );
+    const closingCall = calls.find((c) => c.body.max_tokens === 2048);
+    assert.ok(closingCall, 'closing_copy 小调用应带 num_predict=2048');
+    assert.equal(analysis.hook_3s.hook_type, '痛点');
+    assert.equal(analysis.plot_beats.length, 4);
+    assert.equal(analysis.closing_copy.cta, '点下方小黄车');
+  });
+}
+
 async function runLive() {
   if (!LIVE_INPUT || LIVE_INPUT.startsWith('--')) {
     console.error('Usage: node scripts/trend-selftest.mjs --live <video-url-or-local-path>');
@@ -1031,6 +1454,7 @@ async function main() {
     await testAnalyzeAndRemixMock();
     await testClosingCopyIntegration();
     await testRenderAgentHttp();
+    await testCloudProviders();
   } finally {
     await fsp.rm(WORK_DIR, { recursive: true, force: true }).catch(() => {});
   }

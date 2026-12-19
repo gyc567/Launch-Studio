@@ -21,6 +21,17 @@ const rateLimitBindings = rateLimitDbId && validUuid.test(rateLimitDbId)
 const turnstileSiteKey = (site as { officialDemo?: boolean }).officialDemo === true
   ? ''
   : (process.env.STARTER_TURNSTILE_SITE_KEY?.trim() ?? '')
+// 渲染机（媒体层）指向：公网部署时 Worker 要能访问到渲染机。
+// 未设置这两个变量就不绑定 —— 本机开发时渲染机在 127.0.0.1:8788，行为不变。
+const renderAgentUrl = process.env.STARTER_RENDER_AGENT_URL?.trim() || '';
+const renderAgentToken = process.env.STARTER_RENDER_AGENT_TOKEN?.trim() || '';
+const renderAgentBindings = renderAgentUrl
+  ? {
+      RENDER_AGENT_URL: bindings.text(renderAgentUrl),
+      ...(renderAgentToken ? { RENDER_AGENT_TOKEN: bindings.secret() } : {}),
+    }
+  : {};
+
 const turnstileBindings = turnstileSiteKey
   ? {
       TURNSTILE_SITE_KEY: bindings.text(turnstileSiteKey),
@@ -44,6 +55,7 @@ export default defineConfig({
     env: {
       ...media.env,
       ...rateLimitBindings,
+      ...renderAgentBindings,
       ...turnstileBindings,
       ...adminBindings(existsSync(new URL('./src/features/installed/a7s.ts', import.meta.url))
         ? (site as { analyticsAdmin?: AdminSettings }).analyticsAdmin : undefined),

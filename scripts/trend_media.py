@@ -17,6 +17,12 @@
     - 全程本地运行（yt-dlp + ffmpeg + mlx-whisper），0 积分、不上传第三方。
     - 找不到视频、没有音轨、转录失败都明确报错退出，不静默降级。
     - 首次运行 mlx-whisper 会自动下载模型（默认 small，约 460MB）。
+
+转录 provider（TREND_ASR_PROVIDER，默认 local —— 本机行为与从前完全一致）：
+    local  本机 mlx-whisper（Apple Silicon 原生，代码路径一行未改）
+    cloud  OpenAI 兼容的 /v1/audio/transcriptions（云端 ASR，Linux 服务器用）
+           需要 TREND_ASR_CLOUD_URL / TREND_ASR_CLOUD_KEY；
+           缺配置直接报错退出，**绝不静默回落到 local**。
 """
 
 from __future__ import annotations
@@ -24,11 +30,29 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"}
+
+# ASR provider
+ASR_PROVIDER_LOCAL = "local"
+ASR_PROVIDER_CLOUD = "cloud"
+DEFAULT_ASR_CLOUD_MODEL = "whisper-1"
+CLOUD_ASR_TIMEOUT_SEC = 300
+# 云 ASR 返回的整段文本没有时间戳，按句切分后再按时长比例摊到时间轴上；
+# 单句超过这个字数（且没有内部标点）就再切一刀，避免一句顶半分钟。
+MAX_CLOUD_SENTENCE_CHARS = 60
+# 句末标点（中英文都收），省略号也算句末
+SENTENCE_END_MARKS = "。！？!?；;…"
+# 句末标点后面可能跟着收尾引号/括号，要并回本句
+SENTENCE_CLOSERS = "”’」』）】》〉\"'"
+# 中文约每秒 4.5 字；英文/数字按词折算 0.5（与 Node 侧 estimateBeatTimings 同口径）
+CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
+ALNUM_WORD_RE = re.compile(r"[A-Za-z0-9]+")
 
 
 def log(msg: str) -> None:
@@ -277,7 +301,7 @@ def to_simplified(item: dict) -> dict:
     return out
 
 
-def transcribe(audio: Path, model_size: str) -> list[dict]:
+def transcribe_local(audio: Path, model_size: str) -> list[dict]:
     import mlx_whisper
 
     repo = model_size if "/" in model_size else f"mlx-community/whisper-{model_size}-mlx"
@@ -294,6 +318,323 @@ def transcribe(audio: Path, model_size: str) -> list[dict]:
             })
     log(f"→ 转录完成：{len(result)} 句")
     return [to_simplified(item) for item in result]
+
+
+# --------------------------------------------------------------------------- #
+# 云 ASR（OpenAI 兼容 /v1/audio/transcriptions）                                #
+# --------------------------------------------------------------------------- #
+
+
+def resolve_asr_provider() -> str:
+    """读 TREND_ASR_PROVIDER；只认 local / cloud，非法值直接报错。"""
+    raw = (os.environ.get("TREND_ASR_PROVIDER") or "").strip().lower()
+    if not raw:
+        return ASR_PROVIDER_LOCAL
+    if raw not in (ASR_PROVIDER_LOCAL, ASR_PROVIDER_CLOUD):
+        raise RuntimeError(
+            f"asr_provider_invalid: TREND_ASR_PROVIDER 只能是 local 或 cloud（当前 {raw}）"
+        )
+    return raw
+
+
+def normalize_asr_endpoint(url: str) -> str:
+    """把 base URL 补成转录端点；已经指向端点的原样返回。"""
+    base = url.rstrip("/")
+    if base.endswith("/audio/transcriptions"):
+        return base
+    return f"{base}/audio/transcriptions"
+
+
+def asr_cloud_config() -> dict:
+    """读云 ASR 配置。缺 url/key 直接报错 —— 绝不静默回落到 local。"""
+    url = (os.environ.get("TREND_ASR_CLOUD_URL") or "").strip()
+    key = (os.environ.get("TREND_ASR_CLOUD_KEY") or "").strip()
+    model = (os.environ.get("TREND_ASR_CLOUD_MODEL") or "").strip() or DEFAULT_ASR_CLOUD_MODEL
+    provider_name = (os.environ.get("TREND_ASR_CLOUD_PROVIDER_NAME") or "").strip()
+    if not url:
+        raise RuntimeError(
+            "cloud_asr_url_missing: TREND_ASR_PROVIDER=cloud 但未设置 TREND_ASR_CLOUD_URL"
+        )
+    if not key:
+        raise RuntimeError(
+            "cloud_asr_key_missing: TREND_ASR_PROVIDER=cloud 但未设置 TREND_ASR_CLOUD_KEY"
+        )
+    return {
+        "url": normalize_asr_endpoint(url),
+        "key": key,
+        "model": model,
+        "provider_name": provider_name,
+    }
+
+
+def probe_audio_duration(audio: Path, fallback: float = 0.0) -> float:
+    """量音频自己的时长（云 ASR 的时间戳要摊在这条轴上）；失败用视频时长兜底。"""
+    try:
+        proc = run([
+            "ffprobe", "-v", "error", "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1", str(audio),
+        ], timeout=30)
+        value = float(proc.stdout.strip())
+        return value if value > 0 else float(fallback or 0.0)
+    except Exception:
+        return float(fallback or 0.0)
+
+
+def _multipart_body(audio: Path, model: str) -> tuple[bytes, str]:
+    """拼 multipart/form-data：文件字段（audio.wav）+ model 字段。"""
+    audio_path = Path(audio)
+    boundary = f"----TrendLabAsr{int(time.time() * 1000)}{os.getpid()}"
+    parts: list[bytes] = []
+    parts.append(
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="model"\r\n\r\n'
+        f"{model}\r\n".encode("utf-8")
+    )
+    parts.append(
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="file"; filename="{audio_path.name}"\r\n'
+        f"Content-Type: audio/wav\r\n\r\n".encode("utf-8")
+    )
+    parts.append(audio_path.read_bytes())
+    parts.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(parts), boundary
+
+
+def post_cloud_transcription(audio: Path, cfg: dict) -> dict:
+    """POST 音频到云 ASR，返回解析后的 JSON。失败一律明确报错。"""
+    import urllib.error
+    import urllib.request
+
+    body, boundary = _multipart_body(audio, cfg["model"])
+    request = urllib.request.Request(
+        cfg["url"],
+        data=body,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {cfg['key']}",
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Accept": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=CLOUD_ASR_TIMEOUT_SEC) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")[:400]
+        except Exception:
+            detail = str(exc.reason)
+        raise RuntimeError(f"cloud_asr_http_{exc.code}: {detail or exc.reason}") from exc
+    except urllib.error.URLError as exc:
+        reason = exc.reason
+        if isinstance(reason, TimeoutError) or (
+            isinstance(reason, OSError) and "timed out" in str(reason).lower()
+        ):
+            raise RuntimeError(
+                f"cloud_asr_timeout: 请求云 ASR 超过 {CLOUD_ASR_TIMEOUT_SEC}s（{cfg['url']}）"
+            ) from exc
+        raise RuntimeError(f"cloud_asr_unreachable: {cfg['url']} {reason}") from exc
+    except TimeoutError as exc:
+        raise RuntimeError(
+            f"cloud_asr_timeout: 请求云 ASR 超过 {CLOUD_ASR_TIMEOUT_SEC}s（{cfg['url']}）"
+        ) from exc
+
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"cloud_asr_invalid_response: 返回不是合法 JSON（{exc}）") from exc
+    if not isinstance(data, dict):
+        raise RuntimeError("cloud_asr_invalid_response: 返回不是 JSON 对象")
+    if data.get("error"):
+        detail = data["error"]
+        if isinstance(detail, dict):
+            detail = detail.get("message") or json.dumps(detail, ensure_ascii=False)
+        raise RuntimeError(f"cloud_asr_error: {detail}")
+    return data
+
+
+def _is_sentence_end(text: str, index: int) -> bool:
+    """句末判定。
+
+    。！？；… 恒算句末；英文句点只在后面是空白/结尾时才算 ——
+    这样 "19.9 元" 不会被切成两半。
+    """
+    ch = text[index]
+    if ch in SENTENCE_END_MARKS:
+        return True
+    if ch == ".":
+        nxt = text[index + 1] if index + 1 < len(text) else ""
+        return nxt == "" or nxt.isspace()
+    return False
+
+
+def split_sentences(text: str) -> list[str]:
+    """把整段转录按中文标点切成句子。
+
+    云 ASR 通常只回一整段文本（没有时间戳），所以先分句再摊时间。
+    规则：句末标点（。！？；…）断句，紧跟其后的收尾引号/括号并回本句，
+    换行也算断句；超过 MAX_CLOUD_SENTENCE_CHARS 的长句再按逗号/顿号二次切分。
+    """
+    if not text:
+        return []
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    sentences: list[str] = []
+    buf: list[str] = []
+    index = 0
+    length = len(normalized)
+    while index < length:
+        ch = normalized[index]
+        buf.append(ch)
+        if ch == "\n":
+            piece = "".join(buf).strip()
+            if piece:
+                sentences.append(piece)
+            buf = []
+            index += 1
+            continue
+        if _is_sentence_end(normalized, index):
+            # 连续标点（……、？！）算一句
+            cursor = index + 1
+            while cursor < length and (
+                normalized[cursor] in SENTENCE_END_MARKS
+                or _is_sentence_end(normalized, cursor)
+            ):
+                buf.append(normalized[cursor])
+                cursor += 1
+            # 收尾引号/括号并回本句
+            while cursor < length and normalized[cursor] in SENTENCE_CLOSERS:
+                buf.append(normalized[cursor])
+                cursor += 1
+            piece = "".join(buf).strip()
+            if piece:
+                sentences.append(piece)
+            buf = []
+            index = cursor
+            continue
+        index += 1
+    tail = "".join(buf).strip()
+    if tail:
+        sentences.append(tail)
+
+    result: list[str] = []
+    for sentence in sentences:
+        result.extend(_split_long_sentence(sentence))
+    return result
+
+
+def _split_long_sentence(sentence: str, max_chars: int = MAX_CLOUD_SENTENCE_CHARS) -> list[str]:
+    """长句二次切分：优先在逗号/顿号处断开，切不动才硬切。"""
+    if len(sentence) <= max_chars:
+        return [sentence]
+    pieces: list[str] = []
+    remaining = sentence
+    while len(remaining) > max_chars:
+        window = remaining[: max_chars + 1]
+        cut = max(window.rfind("，"), window.rfind("、"), window.rfind(","), window.rfind(" "))
+        if cut <= 0:
+            cut = max_chars
+        piece = remaining[: cut + 1].strip()
+        if piece:
+            pieces.append(piece)
+        remaining = remaining[cut + 1 :].strip()
+    if remaining:
+        pieces.append(remaining)
+    return pieces
+
+
+def speech_weight(text: str) -> float:
+    """按「说这句话大概要多久」给句子加权（中文按字，英文/数字按词折算）。"""
+    cjk = len(CJK_CHAR_RE.findall(text))
+    words = len(ALNUM_WORD_RE.findall(text))
+    return max(1.0, cjk + words * 0.5)
+
+
+def assign_timestamps(sentences: list[str], duration_sec: float) -> list[dict]:
+    """把整段文本按句摊到时间轴上，产出与 local 完全一样的 {start, end, text}。
+
+    分配策略（云 ASR 没有时间戳，只能自己摊）：
+      1. 每句按「预计口播时长」（字数权重）占全片的比例切分 [0, duration]；
+      2. 累计权重比例 → 起止时间，保证 start/end 单调递增、末句 end == 总时长；
+      3. 总时长未知时按 4.5 字/秒估算一个兜底值。
+    下游 formatTranscriptSampled / selectClosingTail 拿到的结构与 mlx_whisper 一致。
+    """
+    items = [s for s in sentences if s and s.strip()]
+    if not items:
+        return []
+    total = float(duration_sec or 0)
+    if total <= 0:
+        total = max(1.0, sum(speech_weight(s) for s in items) / 4.5)
+    weights = [speech_weight(s) for s in items]
+    weight_sum = sum(weights)
+    result: list[dict] = []
+    consumed = 0.0
+    last_index = len(items) - 1
+    for index, (text, weight) in enumerate(zip(items, weights)):
+        start_ratio = consumed / weight_sum
+        consumed += weight
+        end_ratio = consumed / weight_sum
+        start = round(total * start_ratio, 2)
+        end = round(total, 2) if index == last_index else round(total * end_ratio, 2)
+        if end <= start:
+            # 极短音频 + 极多句子：仍然保证严格递增，下游按时间排序才不出错
+            end = round(start + 0.01, 2)
+        result.append({"start": start, "end": end, "text": text})
+    return result
+
+
+def transcribe_cloud(audio: Path, duration_sec: float = 0.0) -> list[dict]:
+    """云 ASR：OpenAI 兼容转录端点 → 自己分句 + 按时长比例摊时间戳。"""
+    cfg = asr_cloud_config()
+    label = cfg["provider_name"] or "cloud"
+    log(f"→ 云 ASR（{label}）转录：模型 {cfg['model']} → {cfg['url']}")
+    payload = post_cloud_transcription(audio, cfg)
+
+    # 有些端点会直接给带时间戳的分段（verbose_json）——有就用，没有才自己摊
+    segments = payload.get("segments")
+    if isinstance(segments, list) and segments:
+        result: list[dict] = []
+        for seg in segments:
+            if not isinstance(seg, dict):
+                continue
+            text = str(seg.get("text", "")).strip()
+            if not text:
+                continue
+            result.append({
+                "start": round(float(seg.get("start", 0)), 2),
+                "end": round(float(seg.get("end", 0)), 2),
+                "text": text,
+            })
+        if result:
+            log(f"→ 云 ASR 返回带时间戳的分段：{len(result)} 句")
+            return [to_simplified(item) for item in result]
+
+    text = payload.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise RuntimeError("cloud_asr_invalid_response: 返回缺少 text 字段")
+    sentences = split_sentences(text)
+    if not sentences:
+        raise RuntimeError("cloud_asr_invalid_response: 转录文本为空")
+    total = probe_audio_duration(audio, duration_sec)
+    result = assign_timestamps(sentences, total)
+    log(
+        f"→ 云 ASR 转录完成：{len(sentences)} 句"
+        f"（自行分句 + 按字数比例摊到 {total:.2f}s）"
+    )
+    return [to_simplified(item) for item in result]
+
+
+def transcribe(audio: Path, model_size: str, duration_sec: float = 0.0) -> list[dict]:
+    """按 TREND_ASR_PROVIDER 分派转录。
+
+    local —— 现有 mlx_whisper 路径（一行未改，行为与从前完全一致）；
+    cloud —— OpenAI 兼容端点，自己分句并按时长比例分配时间戳，
+             产出结构与 local 一致（{start, end, text} 数组）。
+    """
+    provider = resolve_asr_provider()
+    if provider == ASR_PROVIDER_CLOUD:
+        return transcribe_cloud(audio, duration_sec)
+    return transcribe_local(audio, model_size)
 
 
 def main() -> int:
@@ -316,7 +657,8 @@ def main() -> int:
     log(f"→ 视频就绪：{title}（{duration:.2f}s，{platform}）")
     audio = extract_audio(video, work_dir)
     frames = extract_frames(video, work_dir, duration, args.frames)
-    transcript = transcribe(audio, args.model)
+    # duration 只给云 ASR 用（它没有时间戳，得自己摊）；local 路径不受影响。
+    transcript = transcribe(audio, args.model, duration)
 
     manifest = {
         "ok": True,

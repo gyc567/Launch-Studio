@@ -87,6 +87,8 @@ export interface ClipEnv {
   ASSETS: { fetch(request: Request): Promise<Response> }
   /** 渲染机地址，覆盖默认的 127.0.0.1:8788 */
   RENDER_AGENT_URL?: string
+  /** 渲染机鉴权 token（公网部署必配；不配则渲染机不鉴权） */
+  RENDER_AGENT_TOKEN?: string
   SESSION_SECRET?: string
   TEST_PROTECTION?: string
   COMMERCE_DB?: unknown
@@ -235,7 +237,27 @@ export function resolveRenderAgentUrl(env: ClipEnv, requested?: unknown): string
 export class AgentUnreachable extends Error {}
 
 /** 调渲染机。连不上就抛 AgentUnreachable —— 绝不当成成功。（TrendLab 复用） */
-export async function agentFetch(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+/**
+ * 渲染机鉴权头。
+ *
+ * 渲染机跑在公网（云服务器）时，任何人都能调它的 /produce、/analyze —— 那等于
+ * 别人拿你的额度烧钱。配了 RENDER_AGENT_TOKEN 就必须带上 Authorization: Bearer。
+ * 没配 = 不鉴权（本地开发与本机预览的既有行为，不变）。
+ */
+export function renderAgentAuthHeaders(env: { RENDER_AGENT_TOKEN?: string }): Record<string, string> {
+  const token = env.RENDER_AGENT_TOKEN?.trim();
+  return token ? { Authorization: 'Bearer ' + token } : {};
+}
+
+export async function agentFetch(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  token?: string,
+): Promise<Response> {
+  const trimmed = token?.trim();
+  const headers = new Headers(init.headers);
+  if (trimmed) headers.set('Authorization', 'Bearer ' + trimmed);
   try {
     return await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) })
   } catch (error) {
@@ -550,6 +572,7 @@ export async function clipRender(
         body: JSON.stringify(toRenderPlan(plan, source.toString())),
       },
       RENDER_TIMEOUT_MS,
+      env.RENDER_AGENT_TOKEN,
     )
     job = (await response.json()) as ClipRenderJob
   } catch (error) {
@@ -594,7 +617,9 @@ export async function clipJob(
   if (!/^[A-Za-z0-9_-]+$/.test(jobId)) return json({ error: 'invalid_request' }, 400)
   const agent = resolveRenderAgentUrl(env)
   try {
-    const response = await agentFetch(`${agent}/jobs/${jobId}`, { method: 'GET' }, AGENT_TIMEOUT_MS)
+    const response = await agentFetch(`${agent}/jobs/${jobId}`, { method: 'GET' }, AGENT_TIMEOUT_MS,
+      env.RENDER_AGENT_TOKEN,
+    )
     if (response.status === 404) return json({ error: 'job_not_found' }, 404)
     if (!response.ok) {
       return json({ error: 'render_agent_unreachable', message: RENDER_AGENT_DOWN_MESSAGE }, 502)
@@ -629,6 +654,7 @@ export async function clipOutput(
       `${agent}/outputs/${jobId}/${platform}/${file}`,
       init,
       AGENT_TIMEOUT_MS,
+      env.RENDER_AGENT_TOKEN,
     )
     if (response.status === 404) return json({ error: 'output_not_found' }, 404)
     if (!response.ok || !response.body) {

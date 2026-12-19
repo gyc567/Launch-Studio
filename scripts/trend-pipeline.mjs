@@ -8,6 +8,11 @@
  * Media extraction is delegated to scripts/trend_media.py (via .venv-trend/bin/python,
  * falling back to a system python3 that has mlx_whisper installed).
  * Vision and text generation go through the local Ollama /api/generate endpoint.
+ *
+ * Provider switch (TREND_LLM_PROVIDER):
+ *   ollama (default) — local Ollama /api/generate, behaviour unchanged.
+ *   openai           — OpenAI-compatible /v1/chat/completions (cloud LLM);
+ *                      needs TREND_LLM_CLOUD_URL / _KEY / _MODEL.
  */
 
 import fs from 'node:fs';
@@ -26,6 +31,15 @@ export const DEFAULT_OLLAMA_URL = 'http://127.0.0.1:11434';
 export const DEFAULT_VISION_MODEL = 'lukey03/qwen3.5-9b-abliterated-vision:latest';
 // minimax-m2.7:cloud 已于 2026-11-09 上游下线；默认直接用视觉模型，可用 TREND_TEXT_MODEL 指定更快的云端文本模型。
 export const DEFAULT_TEXT_MODEL = '';
+
+/* LLM provider（TREND_LLM_PROVIDER，默认 ollama —— 本机行为与从前完全一致） */
+export const LLM_PROVIDER_OLLAMA = 'ollama';
+export const LLM_PROVIDER_OPENAI = 'openai';
+export const DEFAULT_LLM_PROVIDER = LLM_PROVIDER_OLLAMA;
+// 云 LLM 的默认输出上限（与 ollama 的 num_predict 默认值同口径）
+const DEFAULT_MAX_TOKENS = 8192;
+// 云 LLM 默认温度（与 ollama 的 options.temperature 默认值同口径）
+const DEFAULT_TEMPERATURE = 0.2;
 
 // 分享文案原文（#话题标签 + 标题文案）的长度上限，与 src/trend/source-text.ts 保持一致。
 export const MAX_SOURCE_TEXT_LENGTH = 1000;
@@ -214,7 +228,7 @@ export function repairTruncatedJson(str) {
 /* -------------------------------------------------------------------------- */
 
 export function resolveConfig(options = {}) {
-  return {
+  const config = {
     ollamaUrl: (options.ollamaUrl || process.env.OLLAMA_BASE_URL || DEFAULT_OLLAMA_URL).replace(/\/+$/, ''),
     visionModel: options.visionModel || process.env.TREND_VISION_MODEL || DEFAULT_VISION_MODEL,
     textModel: options.textModel || process.env.TREND_TEXT_MODEL || DEFAULT_TEXT_MODEL,
@@ -222,11 +236,50 @@ export function resolveConfig(options = {}) {
     pythonBin: options.pythonBin || process.env.TREND_PYTHON || '',
     mediaTimeoutMs: Number(options.mediaTimeoutMs || process.env.TREND_MEDIA_TIMEOUT_MS || DEFAULT_MEDIA_TIMEOUT_MS),
     ollamaTimeoutMs: Number(options.ollamaTimeoutMs || process.env.TREND_OLLAMA_TIMEOUT_MS || DEFAULT_OLLAMA_TIMEOUT_MS),
+    // LLM provider：默认 ollama（本机行为不变）；openai 走 OpenAI 兼容协议。
+    llmProvider: normalizeLlmProvider(options.llmProvider || process.env.TREND_LLM_PROVIDER),
+    llmCloudUrl: String(options.llmCloudUrl || process.env.TREND_LLM_CLOUD_URL || '').trim(),
+    llmCloudKey: String(options.llmCloudKey || process.env.TREND_LLM_CLOUD_KEY || '').trim(),
+    llmCloudModel: String(options.llmCloudModel || process.env.TREND_LLM_CLOUD_MODEL || '').trim(),
+    llmTimeoutMs: Number(
+      options.llmTimeoutMs || process.env.TREND_LLM_TIMEOUT_MS
+      || process.env.TREND_OLLAMA_TIMEOUT_MS || DEFAULT_OLLAMA_TIMEOUT_MS,
+    ),
     fetchFn: options.fetchFn || globalThis.fetch,
     runMedia: options.runMedia || null,
     logger: typeof options.logger === 'function' ? options.logger : null,
     keepWorkDir: Boolean(options.keepWorkDir),
   };
+  // cloud provider 缺配置就直接报错退出 —— 绝不静默回落到 ollama。
+  if (config.llmProvider === LLM_PROVIDER_OPENAI) assertOpenAICompatibleConfig(config);
+  return config;
+}
+
+/**
+ * 归一化 LLM provider 名；只认 ollama / openai，非法值直接报错。
+ */
+export function normalizeLlmProvider(value) {
+  const raw = String(value ?? '').trim().toLowerCase();
+  if (!raw) return DEFAULT_LLM_PROVIDER;
+  if (raw === LLM_PROVIDER_OLLAMA || raw === LLM_PROVIDER_OPENAI) return raw;
+  throw new Error(`llm_provider_invalid: TREND_LLM_PROVIDER 只能是 ollama 或 openai（当前 ${raw}）`);
+}
+
+/**
+ * 校验 OpenAI 兼容 provider 的必填配置。
+ * 缺任何一项都明确报错退出，不静默降级到 ollama。
+ */
+export function assertOpenAICompatibleConfig(config) {
+  if (!config?.llmCloudUrl) {
+    throw new Error('llm_cloud_url_missing: TREND_LLM_PROVIDER=openai 但未设置 TREND_LLM_CLOUD_URL');
+  }
+  if (!config?.llmCloudKey) {
+    throw new Error('llm_cloud_key_missing: TREND_LLM_PROVIDER=openai 但未设置 TREND_LLM_CLOUD_KEY');
+  }
+  if (!config?.llmCloudModel) {
+    throw new Error('llm_cloud_model_missing: TREND_LLM_PROVIDER=openai 但未设置 TREND_LLM_CLOUD_MODEL');
+  }
+  return true;
 }
 
 function isExecutable(file) {
@@ -427,10 +480,111 @@ function mergeSourceText(manifest, sourceText) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Ollama calls                                                                */
+/* LLM calls                                                                   */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * 把图片编成 OpenAI 兼容的 messages content 数组。
+ *
+ * Ollama 那边传的是裸 base64（payload.images），OpenAI 兼容协议要求
+ * data URL：{ type:'image_url', image_url:{ url:'data:image/jpeg;base64,…' } }。
+ * 已经带 data: 前缀的原样透传。
+ */
+export function buildOpenAIImageContent(images) {
+  const list = Array.isArray(images) ? images.filter((img) => typeof img === 'string' && img) : [];
+  return list.map((b64) => ({
+    type: 'image_url',
+    image_url: { url: b64.startsWith('data:') ? b64 : `data:image/jpeg;base64,${b64}` },
+  }));
+}
+
+/**
+ * 组装 OpenAI 兼容的 user message content：
+ * 有图 → [文本, 图片…] 数组；无图 → 纯字符串。
+ */
+export function buildOpenAIMessageContent(prompt, images) {
+  const text = String(prompt ?? '');
+  const imageParts = buildOpenAIImageContent(images);
+  if (!imageParts.length) return text;
+  return [{ type: 'text', text }, ...imageParts];
+}
+
+/**
+ * OpenAI 兼容的 /chat/completions 调用（云 LLM）。
+ *
+ * 与 ollama 路径的映射关系：
+ *   options.num_predict → max_tokens（num_ctx 无对应，忽略）
+ *   options.temperature → temperature
+ *   images（裸 base64） → messages[0].content 里的 image_url 段
+ *   响应从 choices[0].message.content 取（不是 ollama 的 response）
+ */
+async function callOpenAICompatible({ config, model, prompt, images, options }) {
+  assertOpenAICompatibleConfig(config);
+  const opts = options || {};
+  const cloudModel = config.llmCloudModel;
+  const timeoutMs = Number(config.llmTimeoutMs) > 0 ? Number(config.llmTimeoutMs) : DEFAULT_OLLAMA_TIMEOUT_MS;
+  const endpoint = `${config.llmCloudUrl.replace(/\/+$/, '')}/chat/completions`;
+  const payload = {
+    model: cloudModel,
+    messages: [{ role: 'user', content: buildOpenAIMessageContent(prompt, images) }],
+    temperature: Number.isFinite(opts.temperature) ? opts.temperature : DEFAULT_TEMPERATURE,
+    max_tokens: Number.isFinite(opts.num_predict) ? opts.num_predict : DEFAULT_MAX_TOKENS,
+    stream: false,
+  };
+
+  let res;
+  try {
+    res = await config.fetchFn(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.llmCloudKey}`,
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+      throw new Error(
+        `llm_cloud_timeout (${cloudModel}): 请求超时 (${Math.round(timeoutMs / 1000)}s)`,
+      );
+    }
+    throw new Error(`llm_cloud_unreachable (${cloudModel}): ${error?.message || String(error)}`);
+  }
+
+  const text = await res.text();
+  let data = null;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    // keep raw text for error reporting
+  }
+  if (!res.ok) {
+    const detail = data?.error?.message || data?.error || tailText(text, 300);
+    throw new Error(`llm_cloud_http_${res.status} (${cloudModel}): ${detail}`);
+  }
+  if (!data || data.error) {
+    const detail = data?.error?.message || data?.error || 'invalid response';
+    throw new Error(`llm_cloud_error (${cloudModel}): ${detail}`);
+  }
+  const choice = Array.isArray(data.choices) ? data.choices[0] : null;
+  const content = choice?.message?.content;
+  if (typeof content === 'string') return content;
+  // 少数网关把 content 拆成数组分段返回，拼回来即可。
+  if (Array.isArray(content)) {
+    const joined = content
+      .map((part) => (typeof part === 'string' ? part : part?.text || ''))
+      .join('');
+    if (joined) return joined;
+  }
+  throw new Error(`llm_cloud_invalid_response (${cloudModel}): 缺少 choices[0].message.content`);
+}
+
 export async function callOllama({ config, model, prompt, images, options }) {
+  // provider 分派：openai 走 OpenAI 兼容协议；下面这段 ollama 原逻辑一行未改。
+  if (config.llmProvider === LLM_PROVIDER_OPENAI) {
+    return callOpenAICompatible({ config, model, prompt, images, options });
+  }
   const payload = {
     model,
     prompt,
@@ -473,7 +627,11 @@ export async function callOllama({ config, model, prompt, images, options }) {
 }
 
 async function generateJsonWithRetry({ prompt, config, label, options, parse }) {
-  const models = [...new Set([config.textModel, config.visionModel].filter(Boolean))];
+  // 云 provider 只有一个模型（TREND_LLM_CLOUD_MODEL）；ollama 仍按原来的
+  // 文本模型 → 视觉模型回退列表走。
+  const models = config.llmProvider === LLM_PROVIDER_OPENAI
+    ? [config.llmCloudModel]
+    : [...new Set([config.textModel, config.visionModel].filter(Boolean))];
   const errors = [];
 
   for (const model of models) {

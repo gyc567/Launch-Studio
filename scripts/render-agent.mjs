@@ -25,9 +25,12 @@
  *   RENDER_PYTHON               python interpreter (default python3)
  *   ALLOW_REMOTE_SOURCE=true    allow non-local source urls
  *   OLLAMA_BASE_URL             Ollama endpoint for /analyze & /remix (default http://127.0.0.1:11434)
+ *   TREND_LLM_PROVIDER          ollama (default) | openai — cloud LLM uses TREND_LLM_CLOUD_URL/_KEY/_MODEL
+ *   TREND_ASR_PROVIDER          local (default) | cloud — cloud ASR uses TREND_ASR_CLOUD_URL/_KEY/_MODEL
  *   TREND_WORK_ROOT             temp dir root for media extraction (default os tmpdir)
  *   TREND_DAILYHOT_BASE         DailyHotApi base url for /collect-feed (default https://dailyhot-api.vercel.app)
  *   TREND_CATBUS_BIN            catbus CLI binary for seed accounts (default catbus)
+ *   RENDER_AGENT_TOKEN         bearer token required on every endpoint (optional; unset = open)
  */
 
 import http from 'node:http';
@@ -38,6 +41,7 @@ import os from 'node:os';
 import zlib from 'node:zlib';
 import dns from 'node:dns/promises';
 import { spawn } from 'node:child_process';
+import { timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { analyzeVideo, normalizeSourceText, remixScript } from './trend-pipeline.mjs';
 import { collectTrendFeed, DEFAULT_DAILYHOT_BASE, resolveDailyHotBase } from './trend-feed.mjs';
@@ -59,8 +63,41 @@ const ALLOW_REMOTE_SOURCE = process.env.ALLOW_REMOTE_SOURCE === 'true';
 const OLLAMA_URL = process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434';
 const TREND_WORK_ROOT = process.env.TREND_WORK_ROOT || undefined;
 const TREND_DAILYHOT_BASE = process.env.TREND_DAILYHOT_BASE || DEFAULT_DAILYHOT_BASE;
+/**
+ * 渲染机鉴权 token。
+ *
+ * 渲染机在云端时是公网可访问的：/analyze 会烧云 ASR/LLM 额度，/produce 会烧出图额度。
+ * 不设 token = 任何人都能调（等于把你的额度送人）。
+ * 设为空字符串或不设 = 本机开发的既有行为，不变。
+ */
+const AGENT_TOKEN = (process.env.RENDER_AGENT_TOKEN || '').trim();
+
+/** 常量时间比较，避免按字符比出时序差异。 */
+function tokenMatches(candidate) {
+  if (!AGENT_TOKEN) return true;
+  if (!candidate) return false;
+  const a = Buffer.from(candidate);
+  const b = Buffer.from(AGENT_TOKEN);
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+/** 从请求里取 bearer token（Authorization: Bearer xxx 或 X-Render-Agent-Token）。 */
+function extractToken(req) {
+  const auth = req.headers['authorization'];
+  if (typeof auth === 'string' && auth.toLowerCase().startsWith('bearer ')) {
+    return auth.slice(7).trim();
+  }
+  const header = req.headers['x-render-agent-token'];
+  if (typeof header === 'string') return header.trim();
+  return '';
+}
+
 const TREND_HEALTH = {
   ollama: OLLAMA_URL,
+  llmProvider: process.env.TREND_LLM_PROVIDER || 'ollama',
+  asrProvider: process.env.TREND_ASR_PROVIDER || 'local',
+  authRequired: Boolean(AGENT_TOKEN),
   mediaScript: 'scripts/trend_media.py',
   dailyHotBase: TREND_DAILYHOT_BASE,
 };
@@ -2048,6 +2085,12 @@ function handleOutputs(req, res, relative) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   const pathname = url.pathname;
+
+  // 鉴权：/health 放行（只暴露健康状态），其余端点一律要 bearer token。
+  if (AGENT_TOKEN && pathname !== '/health' && !tokenMatches(extractToken(req))) {
+    sendJson(res, 401, { error: 'unauthorized', message: '渲染机需要有效的 RENDER_AGENT_TOKEN。' });
+    return;
+  }
 
   try {
     if (req.method === 'GET' && pathname === '/health') {
