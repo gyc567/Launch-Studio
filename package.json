@@ -35,6 +35,7 @@
     "test:sandbox": "node --experimental-transform-types --import ./tests/media/ts-resolution.mjs --test ./tests/sandbox/contracts.mjs",
     "clip:agent": "node scripts/render-agent.mjs",
     "clip:selftest": "node scripts/render-selftest.mjs",
+    "test:frames": "node scripts/gen-frames-selftest.mjs",
     "test:clip": "node --experimental-transform-types --import ./tests/media/ts-resolution.mjs --test ./tests/clip/plan.test.mjs"
   },
   "dependencies": {

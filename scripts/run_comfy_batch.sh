@@ -9,6 +9,11 @@
 # 用法：
 #   scripts/run_comfy_batch.sh S04 S07 S08
 #   scripts/run_comfy_batch.sh --shots S04,S07,S08
+#   TREND_IMAGE_PROVIDER=jimeng scripts/run_comfy_batch.sh --shots S04 --approved <hash>
+#
+# provider（TREND_IMAGE_PROVIDER，默认 comfy）：
+#   comfy    起本机 ComfyUI → 出图（0 积分，本机行为一字未改）
+#   jimeng   走即梦云端出图（**花积分**）→ 跳过本机 ComfyUI，云服务器上也能跑
 #
 # 退出码：出图脚本的退出码（0 = 全部镜头成功）。
 
@@ -22,6 +27,8 @@ EXTRA_PATHS="/Users/jie/Library/Application Support/Comfy Desktop/instance-model
 SHOTS=""
 SHOTLIST="${SHOTLIST:-samples/ai-sample/shotlist.json}"
 FRAMES_DIR="${FRAMES_DIR:-samples/ai-sample/frames}"
+PROVIDER="${TREND_IMAGE_PROVIDER:-comfy}"
+APPROVED=""
 if [[ "${1:-}" == "--shots" ]]; then
   SHOTS="${2:-}"
   shift 2 || true
@@ -33,6 +40,8 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --shotlist) SHOTLIST="$2"; shift 2 ;;
     --frames) FRAMES_DIR="$2"; shift 2 ;;
+    --provider) PROVIDER="$2"; shift 2 ;;
+    --approved) APPROVED="$2"; shift 2 ;;
     *) shift ;;
   esac
 done
@@ -40,6 +49,20 @@ done
 if [[ -z "$SHOTS" ]]; then
   echo "用法: $0 --shots S04,S07" >&2
   exit 64
+fi
+
+# ── 即梦 provider：云端出图，不需要本机 ComfyUI（云服务器上没有扩散模型）────
+if [[ "$PROVIDER" == "jimeng" ]]; then
+  echo "→ provider=jimeng（即梦云端），跳过本机 ComfyUI"
+  cd "$PROJECT_ROOT"
+  JIMENG_ARGS=(--provider jimeng --shots "$SHOTS" --shotlist "$SHOTLIST" --out "$FRAMES_DIR")
+  if [[ -n "$APPROVED" ]]; then
+    JIMENG_ARGS+=(--approved "$APPROVED")
+  fi
+  python3 scripts/gen_frames.py "${JIMENG_ARGS[@]}"
+  EXIT=$?
+  echo "→ 出图脚本退出码 $EXIT"
+  exit "$EXIT"
 fi
 
 cleanup() {
@@ -83,7 +106,8 @@ fi
 echo "→ ComfyUI 就绪，开始出图：$SHOTS"
 
 cd "$PROJECT_ROOT"
-python3 scripts/gen_local_frames.py --shots "$SHOTS" --shotlist "$SHOTLIST" --out "$FRAMES_DIR"
+# 统一入口：provider 默认 comfy（本机行为一字未改），provider=jimeng 时走即梦云端
+python3 scripts/gen_frames.py --provider "$PROVIDER" --shots "$SHOTS" --shotlist "$SHOTLIST" --out "$FRAMES_DIR"
 EXIT=$?
 echo "→ 出图脚本退出码 $EXIT"
 exit "$EXIT"
