@@ -6,6 +6,12 @@
 > 背景：全云端媒体层已经做完 ASR / LLM 的 provider 解耦（提交 `fd6cd1e`），
 > **出图是最后一个缺口** —— 云端 2C4G 跑不了扩散模型，出图必须走云 API。
 > 用户已拍板：**出图走即梦**（`jimeng-novel` CLI）。
+>
+> 📌 **第三条通道**：后来又加了 **小云雀（pippit）** provider —— 即梦和小云雀是**同一个钱包**
+> （同一账户、同一「个人空间 team_id=0」），但小云雀 CLI 更好用（显示名模型、无需画布概念），
+> 而且即梦积分不刷新 → 小云雀可作为即梦的备份通道。
+> 小云雀的完整说明见 **[出图provider切换-小云雀.md](出图provider切换-小云雀.md)**。
+> 两条云端 provider 共用**同一套花钱闸、同一套 hash 算法、同一套退出码**。
 
 ---
 
@@ -35,7 +41,7 @@ python3 scripts/gen_frames.py --shotlist <json> --out <frames目录> [--shots S0
 
 | 变量 | 取值 | 默认 | 说明 |
 |---|---|---|---|
-| `TREND_IMAGE_PROVIDER` | `comfy` \| `jimeng` | `comfy` | 出图后端。`comfy` = 本机 ComfyUI；`jimeng` = 即梦云端（**花积分**） |
+| `TREND_IMAGE_PROVIDER` | `comfy` \| `jimeng` \| `pippit` | `comfy` | 出图后端。`comfy` = 本机 ComfyUI；`jimeng` = 即梦云端（**花积分**）；`pippit` = 小云雀云端（**花积分**，见[小云雀文档](出图provider切换-小云雀.md)） |
 | `TREND_IMAGE_MODEL` | 即梦模型 key | `seedream_5.0` | Seedream 5.0 Lite = **3 积分/张**（最便宜）。`gpt_image_2_5_sunburst` = 2.5 Pro = 4 积分/张 |
 | `TREND_IMAGE_PARAMS` | `k=v,k=v` | 自动 | 传给即梦的模型参数。默认按模型能力自动带 `ratio=16:9` |
 | `TREND_IMAGE_CANVAS_DIR` | 目录 | `<out>.jimeng` | 即梦画布绑定目录（frames 目录的同级兄弟，不污染 frames、也不把 `.jimeng` 写进仓库根） |

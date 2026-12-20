@@ -18,6 +18,9 @@ __pycache__/
 # 即梦画布绑定目录（scripts/gen_frames.py 默认 <frames目录>.jimeng）
 *.jimeng/
 
+# 小云雀工作目录（scripts/gen_frames.py 默认 <frames目录>.pippit：plan.json / runs / work）
+*.pippit/
+
 # 本地密钥（DEMO_ACCESS_CODE / SESSION_SECRET 等，绝不入库）
 .dev.vars*
 !.dev.vars.example

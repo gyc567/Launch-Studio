@@ -10,10 +10,12 @@
 #   scripts/run_comfy_batch.sh S04 S07 S08
 #   scripts/run_comfy_batch.sh --shots S04,S07,S08
 #   TREND_IMAGE_PROVIDER=jimeng scripts/run_comfy_batch.sh --shots S04 --approved <hash>
+#   TREND_IMAGE_PROVIDER=pippit scripts/run_comfy_batch.sh --shots S04 --approved <hash>
 #
 # provider（TREND_IMAGE_PROVIDER，默认 comfy）：
 #   comfy    起本机 ComfyUI → 出图（0 积分，本机行为一字未改）
 #   jimeng   走即梦云端出图（**花积分**）→ 跳过本机 ComfyUI，云服务器上也能跑
+#   pippit   走小云雀云端出图（**花积分**）→ 跳过本机 ComfyUI，云服务器上也能跑
 #
 # 退出码：出图脚本的退出码（0 = 全部镜头成功）。
 
@@ -51,15 +53,15 @@ if [[ -z "$SHOTS" ]]; then
   exit 64
 fi
 
-# ── 即梦 provider：云端出图，不需要本机 ComfyUI（云服务器上没有扩散模型）────
-if [[ "$PROVIDER" == "jimeng" ]]; then
-  echo "→ provider=jimeng（即梦云端），跳过本机 ComfyUI"
+# ── 云端 provider（即梦 / 小云雀）：不需要本机 ComfyUI（云服务器上没有扩散模型）──
+if [[ "$PROVIDER" == "jimeng" || "$PROVIDER" == "pippit" ]]; then
+  echo "→ provider=$PROVIDER（云端出图），跳过本机 ComfyUI"
   cd "$PROJECT_ROOT"
-  JIMENG_ARGS=(--provider jimeng --shots "$SHOTS" --shotlist "$SHOTLIST" --out "$FRAMES_DIR")
+  CLOUD_ARGS=(--provider "$PROVIDER" --shots "$SHOTS" --shotlist "$SHOTLIST" --out "$FRAMES_DIR")
   if [[ -n "$APPROVED" ]]; then
-    JIMENG_ARGS+=(--approved "$APPROVED")
+    CLOUD_ARGS+=(--approved "$APPROVED")
   fi
-  python3 scripts/gen_frames.py "${JIMENG_ARGS[@]}"
+  python3 scripts/gen_frames.py "${CLOUD_ARGS[@]}"
   EXIT=$?
   echo "→ 出图脚本退出码 $EXIT"
   exit "$EXIT"
