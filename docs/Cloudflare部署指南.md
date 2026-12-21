@@ -152,16 +152,19 @@ DEMO_MODE === 'false'
 >
 > 路由 `/analytics-preview`、`/starter-owner` 本身仍可达，只是页面上没有入口。要重新打开得改源码重新部署。
 
-### 3.4 其他
+### 3.4 其它
 
-| 变量 | 作用 | 默认 |
+| 变量 | 层级 | 用途 |
 |---|---|---|
-| `SHOW_SUBSCRIBE` | 订阅入口 | **默认显示**；只有显式设 `false` 才隐藏 |
-| `RENDER_AGENT_URL` | 渲染机地址 | `http://127.0.0.1:8788` |
+| `STARTER_RENDER_AGENT_URL` | 构建期 | Worker 调渲染机的地址（默认 `http://127.0.0.1:8788`，云端必填） |
+| `STARTER_RENDER_AGENT_TOKEN` | 构建期 | 渲染机鉴权 token（不设则渲染机开放，**生产必设**） |
+| `TREND_LLM_PROVIDER` | 渲染机 | `ollama`（本机）/ `openai`（云端 OpenAI 兼容） |
+| `TREND_LLM_CLOUD_URL` / `_KEY` / `_MODEL` | 渲染机 | 云 LLM 端点 / key / 模型（如 MiniMax） |
+| `TREND_LLM_CLOUD_MAX_TOKENS` | 渲染机 | 云 LLM max_tokens（推理模型要给够，默认 8192） |
+| `TREND_LLM_CLOUD_REASONING_EFFORT` | 渲染机 | 推理强度，**默认 `low`**（实测 440s→136s）；写 `auto` 走云端默认 |
+| `TREND_ASR_PROVIDER` / `TREND_ASR_CLOUD_URL` / `_KEY` / `_MODEL` | 渲染机 | 云 ASR（当前仍用本地 mlx-whisper） |
 
-> ⚠️ `RENDER_AGENT_URL` 只在 `src/clip-api.ts` 运行时读取，**没有任何绑定声明它**。要在生产生效，需在 `cloudflare.config.ts` 加 plain text 绑定后重新部署 —— 这一步**尚未实现**。
-
----
+> 渲染机启动脚本：`scripts/start-render-agent-cloud.sh`（key 只从钥匙串读，不进命令行）。
 
 ## 4. commerce 商品目录
 
@@ -282,13 +285,32 @@ node scripts/grant_subscription.mjs --expire    # 回收已到期的
 
 渲染机继续跑在你 Mac 上（`node scripts/render-agent.mjs`，监听 8788），用 Cloudflare Tunnel 或同类内网穿透把它暴露出去，`RENDER_AGENT_URL` 指向穿透地址。
 
-- **优点**：0 成本，现有代码不用改
+- **优点**：0 成本，现有代码不用改；**功能最全**（趋势拆解 + 一键出片都在本机跑）
 - **缺点**：你的电脑必须一直开着；带宽和稳定性受家里网络限制；只适合自己用或少量内测
-- **差距**：`RENDER_AGENT_URL` 的生产绑定尚未加（见 3.4）
+- ✅ `RENDER_AGENT_URL` / `RENDER_AGENT_TOKEN` 的生产绑定**已实现**（见 3.4 与附录 C）
 
-### B. 全云端（已拍板的目标方案，**尚未实现**）
+### B. Cloudflare Containers（**已实现**，但只覆盖「一键出片装配」）
+
+`media/config.ts` 已经把媒体层接进 Cloudflare Containers：
+
+| 项 | 实际值 |
+|---|---|
+| 容器 | `<worker名>-media`，镜像来自 `media/Dockerfile`（debian + ffmpeg + python3 + CJK 字体） |
+| 实例规格 | `standard-2`，`maxInstances = media.rendererPoolSize`（默认 4，可配到 32） |
+| 调度 | Durable Object `MediaRenderer`（sqlite storage + container binding） |
+| 容器内服务 | `media/render.py`，只暴露 `POST /render` —— **装配**（视频/配音/字幕/打包/发布包） |
+| 额外资源 | 私有 R2 bucket + Queue，媒体迁移用独立历史表 `starter_media_migrations` |
+| 前提 | **Workers 付费计划**（Containers 不在免费档） |
+
+⚠️ **容器覆盖不到趋势拆解那条链**。下载 / ASR / LLM 拆解 / 出图 provider 全在
+`scripts/render-agent.mjs`（Node，本机）里 —— 容器里的 `render.py` 不做这些。
+所以真要「趋势拆解也全云端」，得走 **C 路（独立云渲染机）**；只用 B 的话，
+爆款拆解仍需 A（Mac + Tunnel）或 C。
+
+### C. 独立云渲染机（2C4G 服务器，**架构设想，仓库里没有代码**）
 
 一台轻量服务器（2C4G 足够）跑下载 / 抽帧 / 装配这些纯 CPU 的活；ASR、LLM、出图走云 API。
+`docs/媒体层全云端部署.md` 是这条路线的落地清单（服务器规格、依赖、环境变量、systemd、HTTPS）。
 
 | 环节 | 云端方案 | 单条成本量级 |
 |---|---|---|
@@ -300,11 +322,11 @@ node scripts/grant_subscription.mjs --expire    # 回收已到期的
 
 按这个单价：99 档 30 条成本约 19 元（健康）；199 档 150 条约 95 元（薄）；**299 档 500 条约 315 元，售价 299 元，必亏**。额度暂保持 30/150/500，这条风险已知、待复查。
 
-**当前差距（诚实说明）**：
+**C 路当前差距（诚实说明）**：
 
-- 仓库里**没有任何云端渲染机实现**。`scripts/render-agent.mjs` 是写死本机路径的单进程（本机 ffmpeg、本机 mlx-whisper、本机 Ollama、本机 ComfyUI）。
-- 「2C4G 服务器跑下载/抽帧/装配 + 云 API」目前**只是架构设想**，没有对应代码、没有部署脚本、没有云 API 的接入。
-- 这一层做完之前，外部付费用户无法真正完成拆解和出片。
+- `scripts/render-agent.mjs` 是写死本机路径的单进程（本机 ffmpeg、本机 mlx-whisper、本机 Ollama、本机 ComfyUI）。
+- 「2C4G 服务器跑下载/抽帧/装配 + 云 API」的**代码还没在本仓库实现** —— 有部署清单，没有现成镜像。
+- 这条路做完之前，外部付费用户无法真正完成拆解和出片（A 路可以，只要你的 Mac 开着）。
 
 ---
 
@@ -366,6 +388,8 @@ node scripts/grant_subscription.mjs --expire    # 回收已到期的
 | `CLOUDFLARE_ACCOUNT_ID` | 脚本用 | `grant_subscription.mjs` 访问 D1 |
 | `CLOUDFLARE_API_TOKEN` | 脚本用 | 同上 |
 | `COMMERCE_DB_ID` | 脚本用 | 同上，D1 UUID |
+| `STARTER_RENDER_AGENT_URL` | 构建期 | Worker 要访问的渲染机地址（A 路 = Tunnel 公网地址；C 路 = 云渲染机） |
+| `STARTER_RENDER_AGENT_TOKEN` | 构建期 | 渲染机 bearer token（`RENDER_AGENT_TOKEN`，常量时间比较） |
 | `A7S_DOMAIN` | 运行时 | 纯主机名，必须与 origin 严格相等 |
 | `A7S_OWNER_EMAIL` | 运行时 | owner 邮箱 |
 | `A7S_ADMIN_AUTH` | 运行时 | owner 认证 |
@@ -392,9 +416,23 @@ node scripts/grant_subscription.mjs --expire    # 回收已到期的
 
 ## 附录 C · 未核实 / 未实现（不要当成事实）
 
-1. **自定义域没有 CLI 命令**。`cf workers domains`、`cf workers scripts subdomains` 均报 Unknown command。文档只给 Dashboard 步骤。
+> 最后复核：2026-12-21 21:30。
+
+1. **自定义域没有 CLI 命令**。`cf workers domains`、`cf workers scripts subdomains` 均报 Unknown command；
+   2026-12-21 用 wrangler 4.176.1 复核，`wrangler --help` 里仍没有 domain/route 命令。**文档只给 Dashboard 步骤。**
 2. **Workers 免费/付费额度的具体数字**未取到权威值，只给了文档链接。
-3. **媒体层 B（全云端）没有代码**。`render-agent.mjs` 是本机单进程，"2C4G + 云 API" 只是设想。
+3. ~~媒体层 B（全云端）没有代码~~ → **部分过时，已修正**：
+   - **已实现**：Cloudflare Containers 媒体层（`media/config.ts` + `media/Dockerfile` + `media/render.py`），
+     Durable Object `MediaRenderer` 调度 `standard-2` 容器池，私有 R2 + Queue + 独立迁移表。
+     **但容器只做「出片装配」（`POST /render`），不含趋势拆解链。**
+   - **仍未实现**：C 路「独立云渲染机」的代码（`render-agent.mjs` 上云）—— 只有部署清单。
 4. **第 4 节的 `COMMERCE_CATALOG` JSON 未单独跑过 `catalog()` 解析**，字段名以 `docs/订阅与收费-上线指南.md` 里已通过单测的版本为准。
-5. **`RENDER_AGENT_URL` 的生产绑定未实现**，现在只在本地生效。
+5. ~~`RENDER_AGENT_URL` 的生产绑定未实现~~ → **已过时，已修正**：
+   `src/clip-api.ts` / `src/trend-api.ts` 都读 `env.RENDER_AGENT_URL` + `env.RENDER_AGENT_TOKEN`，
+   `cloudflare.config.ts` 把 `STARTER_RENDER_AGENT_URL` / `STARTER_RENDER_AGENT_TOKEN` 绑进去，
+   渲染机侧用 `timingSafeEqual` 做常量时间比较。**云端 Worker → 渲染机这条路已通。**
 6. **收款账号**仓库里没有，需自行填写。
+7. **本机没有 Cloudflare 凭证**（无 `cf` 登录 profile、无 `CLOUDFLARE_API_TOKEN`）——
+   2026-12-21 只跑到 `deploy:check`（`--dry-run`）为止：本地构建 + `cf deploy --dry-run` 通过，
+   Worker gzip **583,744 字节**，基础档只需 `DEMO_ACCESS_CODE` + `SESSION_SECRET` 两个 secret。
+   **真实部署（建 D1 / 上传 / 绑域）尚未执行过。**
