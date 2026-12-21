@@ -241,6 +241,9 @@ export function resolveConfig(options = {}) {
     llmCloudUrl: String(options.llmCloudUrl || process.env.TREND_LLM_CLOUD_URL || '').trim(),
     llmCloudKey: String(options.llmCloudKey || process.env.TREND_LLM_CLOUD_KEY || '').trim(),
     llmCloudModel: String(options.llmCloudModel || process.env.TREND_LLM_CLOUD_MODEL || '').trim(),
+    // 云端 max_tokens 可配：推理型模型（MiniMax 等）会把 token 花在 reasoning 上，
+    // 8192 可能不够用而 content 为空。0 表示用默认值。
+    llmCloudMaxTokens: Number(options.llmCloudMaxTokens || process.env.TREND_LLM_CLOUD_MAX_TOKENS || 0) || 0,
     llmTimeoutMs: Number(
       options.llmTimeoutMs || process.env.TREND_LLM_TIMEOUT_MS
       || process.env.TREND_OLLAMA_TIMEOUT_MS || DEFAULT_OLLAMA_TIMEOUT_MS,
@@ -528,7 +531,9 @@ async function callOpenAICompatible({ config, model, prompt, images, options }) 
     model: cloudModel,
     messages: [{ role: 'user', content: buildOpenAIMessageContent(prompt, images) }],
     temperature: Number.isFinite(opts.temperature) ? opts.temperature : DEFAULT_TEMPERATURE,
-    max_tokens: Number.isFinite(opts.num_predict) ? opts.num_predict : DEFAULT_MAX_TOKENS,
+    max_tokens: Number.isFinite(opts.num_predict)
+      ? opts.num_predict
+      : (config.llmCloudMaxTokens > 0 ? config.llmCloudMaxTokens : DEFAULT_MAX_TOKENS),
     stream: false,
   };
 
@@ -577,7 +582,18 @@ async function callOpenAICompatible({ config, model, prompt, images, options }) 
       .join('');
     if (joined) return joined;
   }
-  throw new Error(`llm_cloud_invalid_response (${cloudModel}): 缺少 choices[0].message.content`);
+  // 空 content 的常见原因：推理型模型把 max_tokens 全花在 reasoning 上，
+  // finish_reason 会是 "length"。错误信息要带上它，否则只能靠猜。
+  const finish = choice?.finish_reason || 'unknown';
+  const usage = data?.usage || {};
+  const reasoningLength = typeof choice?.message?.reasoning_content === 'string'
+    ? choice.message.reasoning_content.length
+    : 0;
+  throw new Error(
+    `llm_cloud_invalid_response (${cloudModel}): 缺少 choices[0].message.content `
+    + `(finish_reason=${finish} usage=${JSON.stringify(usage)} `
+    + `reasoning_chars=${reasoningLength} max_tokens=${payload.max_tokens})`,
+  );
 }
 
 export async function callOllama({ config, model, prompt, images, options }) {
