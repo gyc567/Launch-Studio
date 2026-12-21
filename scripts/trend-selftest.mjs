@@ -37,6 +37,7 @@ import {
   normalizeClosingCopy,
   filterClosingBySignal,
   mergeClosingCopy,
+  resolveCategory,
   callOllama,
   resolveConfig,
   DEFAULT_TEXT_MODEL,
@@ -344,6 +345,39 @@ function testClosingCopy() {
     assert.equal(normalized.urgency, '最后一百单');
     assert.equal(normalized.cta, '点下方小黄车');
     assert.deepEqual(normalized.compliance_risks, ['功效夸大']);
+  });
+
+  // 素材片尾原话。price_anchor 里的「买三支试试」含「买」，能留下；
+  // 模型若把它填进 cta（信号表没有「买」）或把「运费险和七天无理由」当价格锚，都会被清掉。
+  check('filterClosingBySignal drops 买三支试试 filed as cta and 运费险 without a price signal', () => {
+    const misfiled = filterClosingBySignal({
+      price_anchor: '',
+      urgency: '',
+      cta: '买三支试试',
+      compliance_risks: [],
+    });
+    assert.equal(misfiled.cta, '', '买三支试试 is not a CTA signal');
+    assert.equal(misfiled.price_anchor, '');
+    const freight = filterClosingBySignal({
+      price_anchor: '我看还有运费险和七天无理由',
+      urgency: '',
+      cta: '',
+      compliance_risks: [],
+    });
+    assert.equal(freight.price_anchor, '', '运费险/无理由 has none of the price signals');
+  });
+
+  check('resolveCategory reads video_meta or top-level category, else 未分类', () => {
+    assert.equal(resolveCategory({ video_meta: { category: '美妆类' }, category: '食品' }), '美妆类');
+    assert.equal(resolveCategory({ category: '美妆' }), '美妆');
+    assert.equal(resolveCategory({ video_meta: { category: '  ' } }), '未分类');
+    assert.equal(resolveCategory({}), '未分类');
+    assert.equal(
+      resolveCategory({ category: '家清 | 美妆 | 食品 | 服饰 | 数码 | 母婴 | 其他（必填，只写其中一个）' }),
+      '未分类',
+      'echoing the schema hint is not a category',
+    );
+    assert.equal(resolveCategory({ video_meta: { category: '与顶层 category 相同' }, category: '家清' }), '家清');
   });
 
   check('mergeClosingCopy lets the tail call win but keeps main-only fields', () => {
@@ -761,6 +795,117 @@ async function testClosingCopyIntegration() {
       assert.equal(analysis.closing_copy.price_anchor, '一杯奶茶钱');
     } finally {
       await mock.close();
+    }
+  });
+
+  await checkAsync('closing diag logs raw text plus before/after signal filter, and timings are recorded', async () => {
+    const logs = [];
+    const options = {
+      ollamaUrl: '',
+      textModel: TEXT_MODEL,
+      runMedia,
+      logger: (message) => logs.push(message),
+    };
+    const mock = await startMockOllama((body) => {
+      if (body.images?.length) return '[0.00s] 构图: 特写 | 字幕: 无 | 商品: 无商品';
+      if (body.prompt.includes('片尾逼单段')) {
+        return JSON.stringify({
+          price_anchor: '对要带电脑过来',
+          urgency: '',
+          cta: '买三支试试',
+          compliance_risks: [],
+        });
+      }
+      if (body.model === TEXT_MODEL) return JSON.stringify(sampleAnalysisJson());
+      return JSON.stringify(sampleAnalysisJson());
+    });
+    options.ollamaUrl = mock.url;
+    try {
+      const analysis = await analyzeVideo(
+        { input: 'https://example.com/viral.mp4', workRoot },
+        options,
+      );
+      const joined = logs.join('\n');
+      assert.match(joined, /closing_diag stage=raw/);
+      assert.match(joined, /对要带电脑过来/);
+      assert.match(joined, /closing_diag stage=before_filter/);
+      assert.match(joined, /closing_diag stage=after_filter/);
+      assert.equal(options.closingDiag.beforeFilter.price_anchor, '对要带电脑过来');
+      assert.equal(options.closingDiag.beforeFilter.cta, '买三支试试');
+      assert.equal(options.closingDiag.afterFilter.price_anchor, '');
+      assert.equal(options.closingDiag.afterFilter.cta, '');
+      assert.equal(options.closingDiag.kept, false);
+      assert.equal(analysis.closing_copy.price_anchor, '一杯奶茶钱', 'wiped tail falls back to the main call');
+      const labels = options.llmTimings.map((row) => row.label);
+      assert.ok(labels.includes('media_extract'));
+      assert.ok(labels.includes('closing_copy'));
+      assert.ok(labels.includes('analyze'));
+      assert.ok(labels.includes('analyze_total'));
+      assert.ok(labels.some((label) => label.startsWith('vision_')));
+    } finally {
+      await mock.close();
+    }
+  });
+
+  await checkAsync('category comes from top-level when video_meta omits it, and 未分类 when both omit it', async () => {
+    const prompts = [];
+    const mock = await startMockOllama((body) => {
+      prompts.push(body.prompt);
+      if (body.images?.length) return '[0.00s] 构图: 特写 | 字幕: 无 | 商品: 无商品';
+      if (body.prompt.includes('片尾逼单段')) {
+        return JSON.stringify({ price_anchor: '', urgency: '', cta: '', compliance_risks: [] });
+      }
+      if (body.prompt.includes('前 3 秒')) {
+        return JSON.stringify({
+          visual_hook: '画面',
+          copy_hook: '别再用钢丝球刷锅了！',
+          hook_type: '痛点',
+          strength_score: 8,
+        });
+      }
+      const main = sampleAnalysisJson();
+      delete main.video_meta.category;
+      main.category = '美妆';
+      return JSON.stringify(main);
+    });
+    try {
+      const withTop = await analyzeVideo(
+        { input: 'https://example.com/viral.mp4', workRoot },
+        { ollamaUrl: mock.url, textModel: TEXT_MODEL, runMedia },
+      );
+      assert.equal(withTop.video_meta.category, '美妆');
+      const mainPrompt = prompts.find((prompt) => prompt.includes('category 必填'));
+      assert.ok(mainPrompt, 'main prompt must require category');
+      assert.equal(mainPrompt.includes('不要输出 video_meta'), false);
+    } finally {
+      await mock.close();
+    }
+
+    const mockEmpty = await startMockOllama((body) => {
+      if (body.images?.length) return '[0.00s] 构图: 特写 | 字幕: 无 | 商品: 无商品';
+      if (body.prompt.includes('片尾逼单段')) {
+        return JSON.stringify({ price_anchor: '', urgency: '', cta: '', compliance_risks: [] });
+      }
+      if (body.prompt.includes('前 3 秒')) {
+        return JSON.stringify({
+          visual_hook: '画面',
+          copy_hook: '别再用钢丝球刷锅了！',
+          hook_type: '痛点',
+          strength_score: 8,
+        });
+      }
+      const main = sampleAnalysisJson();
+      delete main.video_meta.category;
+      return JSON.stringify(main);
+    });
+    try {
+      const missing = await analyzeVideo(
+        { input: 'https://example.com/viral.mp4', workRoot },
+        { ollamaUrl: mockEmpty.url, textModel: TEXT_MODEL, runMedia },
+      );
+      assert.equal(missing.video_meta.category, '未分类');
+    } finally {
+      await mockEmpty.close();
     }
   });
 }

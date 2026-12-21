@@ -487,6 +487,34 @@ function mergeSourceText(manifest, sourceText) {
 /* -------------------------------------------------------------------------- */
 
 /**
+ * 记录一次 LLM / 媒体步骤的耗时。只进 logger 和 config.llmTimings，
+ * 不进请求体，也不带鉴权信息。
+ */
+function recordLlmTiming(config, record) {
+  if (!config || typeof config !== 'object') return record;
+  if (!Array.isArray(config.llmTimings)) config.llmTimings = [];
+  config.llmTimings.push(record);
+  if (typeof config.logger === 'function') {
+    const keys = [
+      'model', 'prompt_chars', 'output_chars', 'images', 'image_chars',
+      'max_tokens', 'finish', 'prompt_tokens', 'completion_tokens', 'reasoning_tokens',
+      'attempt', 'ok', 'error', 'transcript_lines', 'frames', 'duration_sec',
+    ];
+    const parts = [`label=${record.label || 'unnamed'}`, `ms=${record.ms ?? ''}`];
+    for (const key of keys) {
+      if (record[key] !== undefined && record[key] !== '') parts.push(`${key}=${record[key]}`);
+    }
+    config.logger(`timing ${parts.join(' ')}`);
+  }
+  return record;
+}
+
+function imagePayloadChars(images) {
+  if (!Array.isArray(images)) return 0;
+  return images.reduce((sum, img) => sum + (typeof img === 'string' ? img.length : 0), 0);
+}
+
+/**
  * 把图片编成 OpenAI 兼容的 messages content 数组。
  *
  * Ollama 那边传的是裸 base64（payload.images），OpenAI 兼容协议要求
@@ -521,21 +549,36 @@ export function buildOpenAIMessageContent(prompt, images) {
  *   images（裸 base64） → messages[0].content 里的 image_url 段
  *   响应从 choices[0].message.content 取（不是 ollama 的 response）
  */
-async function callOpenAICompatible({ config, model, prompt, images, options }) {
+async function callOpenAICompatible({ config, model, prompt, images, options, label }) {
   assertOpenAICompatibleConfig(config);
   const opts = options || {};
   const cloudModel = config.llmCloudModel;
   const timeoutMs = Number(config.llmTimeoutMs) > 0 ? Number(config.llmTimeoutMs) : DEFAULT_OLLAMA_TIMEOUT_MS;
   const endpoint = `${config.llmCloudUrl.replace(/\/+$/, '')}/chat/completions`;
+  const maxTokens = Number.isFinite(opts.num_predict)
+    ? opts.num_predict
+    : (config.llmCloudMaxTokens > 0 ? config.llmCloudMaxTokens : DEFAULT_MAX_TOKENS);
   const payload = {
     model: cloudModel,
     messages: [{ role: 'user', content: buildOpenAIMessageContent(prompt, images) }],
     temperature: Number.isFinite(opts.temperature) ? opts.temperature : DEFAULT_TEMPERATURE,
-    max_tokens: Number.isFinite(opts.num_predict)
-      ? opts.num_predict
-      : (config.llmCloudMaxTokens > 0 ? config.llmCloudMaxTokens : DEFAULT_MAX_TOKENS),
+    max_tokens: maxTokens,
     stream: false,
   };
+  const started = Date.now();
+  const baseTiming = {
+    label: label || 'llm',
+    model: cloudModel,
+    prompt_chars: String(prompt ?? '').length,
+    images: Array.isArray(images) ? images.length : 0,
+    image_chars: imagePayloadChars(images),
+    max_tokens: maxTokens,
+  };
+  const finishTiming = (extra) => recordLlmTiming(config, {
+    ...baseTiming,
+    ms: Date.now() - started,
+    ...extra,
+  });
 
   let res;
   try {
@@ -549,12 +592,12 @@ async function callOpenAICompatible({ config, model, prompt, images, options }) 
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (error) {
-    if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
-      throw new Error(
-        `llm_cloud_timeout (${cloudModel}): 请求超时 (${Math.round(timeoutMs / 1000)}s)`,
-      );
-    }
-    throw new Error(`llm_cloud_unreachable (${cloudModel}): ${error?.message || String(error)}`);
+    const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError';
+    const message = timedOut
+      ? `llm_cloud_timeout (${cloudModel}): 请求超时 (${Math.round(timeoutMs / 1000)}s)`
+      : `llm_cloud_unreachable (${cloudModel}): ${error?.message || String(error)}`;
+    finishTiming({ ok: false, error: timedOut ? 'timeout' : 'unreachable' });
+    throw new Error(message);
   }
 
   const text = await res.text();
@@ -566,29 +609,45 @@ async function callOpenAICompatible({ config, model, prompt, images, options }) 
   }
   if (!res.ok) {
     const detail = data?.error?.message || data?.error || tailText(text, 300);
+    finishTiming({ ok: false, error: `http_${res.status}` });
     throw new Error(`llm_cloud_http_${res.status} (${cloudModel}): ${detail}`);
   }
   if (!data || data.error) {
     const detail = data?.error?.message || data?.error || 'invalid response';
+    finishTiming({ ok: false, error: 'invalid_response' });
     throw new Error(`llm_cloud_error (${cloudModel}): ${detail}`);
   }
   const choice = Array.isArray(data.choices) ? data.choices[0] : null;
+  const usage = data?.usage || {};
+  const reasoningTokens = usage?.completion_tokens_details?.reasoning_tokens;
+  const usageTiming = {
+    finish: choice?.finish_reason || '',
+    prompt_tokens: usage.prompt_tokens ?? '',
+    completion_tokens: usage.completion_tokens ?? '',
+    reasoning_tokens: reasoningTokens ?? '',
+  };
   const content = choice?.message?.content;
-  if (typeof content === 'string') return content;
+  if (typeof content === 'string') {
+    finishTiming({ ok: true, output_chars: content.length, ...usageTiming });
+    return content;
+  }
   // 少数网关把 content 拆成数组分段返回，拼回来即可。
   if (Array.isArray(content)) {
     const joined = content
       .map((part) => (typeof part === 'string' ? part : part?.text || ''))
       .join('');
-    if (joined) return joined;
+    if (joined) {
+      finishTiming({ ok: true, output_chars: joined.length, ...usageTiming });
+      return joined;
+    }
   }
   // 空 content 的常见原因：推理型模型把 max_tokens 全花在 reasoning 上，
   // finish_reason 会是 "length"。错误信息要带上它，否则只能靠猜。
   const finish = choice?.finish_reason || 'unknown';
-  const usage = data?.usage || {};
   const reasoningLength = typeof choice?.message?.reasoning_content === 'string'
     ? choice.message.reasoning_content.length
     : 0;
+  finishTiming({ ok: false, output_chars: 0, error: 'empty_content', ...usageTiming, finish });
   throw new Error(
     `llm_cloud_invalid_response (${cloudModel}): 缺少 choices[0].message.content `
     + `(finish_reason=${finish} usage=${JSON.stringify(usage)} `
@@ -596,10 +655,10 @@ async function callOpenAICompatible({ config, model, prompt, images, options }) 
   );
 }
 
-export async function callOllama({ config, model, prompt, images, options }) {
+export async function callOllama({ config, model, prompt, images, options, label }) {
   // provider 分派：openai 走 OpenAI 兼容协议；下面这段 ollama 原逻辑一行未改。
   if (config.llmProvider === LLM_PROVIDER_OPENAI) {
-    return callOpenAICompatible({ config, model, prompt, images, options });
+    return callOpenAICompatible({ config, model, prompt, images, options, label });
   }
   const payload = {
     model,
@@ -610,6 +669,7 @@ export async function callOllama({ config, model, prompt, images, options }) {
   };
   if (Array.isArray(images) && images.length > 0) payload.images = images;
 
+  const started = Date.now();
   let res;
   try {
     res = await config.fetchFn(`${config.ollamaUrl}/api/generate`, {
@@ -619,9 +679,19 @@ export async function callOllama({ config, model, prompt, images, options }) {
       signal: AbortSignal.timeout(config.ollamaTimeoutMs),
     });
   } catch (error) {
-    const reason = error?.name === 'TimeoutError' || error?.name === 'AbortError'
+    const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError';
+    const reason = timedOut
       ? `请求超时 (${Math.round(config.ollamaTimeoutMs / 1000)}s)`
       : error?.message || String(error);
+    recordLlmTiming(config, {
+      label: label || 'llm',
+      model,
+      ms: Date.now() - started,
+      prompt_chars: String(prompt ?? '').length,
+      images: Array.isArray(images) ? images.length : 0,
+      ok: false,
+      error: timedOut ? 'timeout' : 'unreachable',
+    });
     throw new Error(`ollama_unreachable (${model}): ${reason}`);
   }
 
@@ -632,14 +702,43 @@ export async function callOllama({ config, model, prompt, images, options }) {
   } catch {
     // keep raw text for error reporting
   }
+  const responseText = typeof data?.response === 'string' ? data.response : '';
   if (!res.ok) {
     const detail = data?.error || tailText(text, 300);
+    recordLlmTiming(config, {
+      label: label || 'llm',
+      model,
+      ms: Date.now() - started,
+      prompt_chars: String(prompt ?? '').length,
+      images: Array.isArray(images) ? images.length : 0,
+      ok: false,
+      error: `http_${res.status}`,
+    });
     throw new Error(`ollama_http_${res.status} (${model}): ${detail}`);
   }
   if (!data || data.error) {
+    recordLlmTiming(config, {
+      label: label || 'llm',
+      model,
+      ms: Date.now() - started,
+      prompt_chars: String(prompt ?? '').length,
+      images: Array.isArray(images) ? images.length : 0,
+      ok: false,
+      error: 'ollama_error',
+    });
     throw new Error(`ollama_error (${model}): ${data?.error || 'invalid response'}`);
   }
-  return typeof data.response === 'string' ? data.response : '';
+  recordLlmTiming(config, {
+    label: label || 'llm',
+    model,
+    ms: Date.now() - started,
+    prompt_chars: String(prompt ?? '').length,
+    output_chars: responseText.length,
+    images: Array.isArray(images) ? images.length : 0,
+    image_chars: imagePayloadChars(images),
+    ok: true,
+  });
+  return responseText;
 }
 
 async function generateJsonWithRetry({ prompt, config, label, options, parse }) {
@@ -660,13 +759,52 @@ async function generateJsonWithRetry({ prompt, config, label, options, parse }) 
 
       let output;
       try {
-        output = await callOllama({ config, model, prompt: attemptPrompt, options });
+        output = await callOllama({
+          config,
+          model,
+          prompt: attemptPrompt,
+          options,
+          label: attempt === 0 ? label : `${label}_retry`,
+        });
       } catch (error) {
         errors.push(error.message);
         config.logger?.(`${label}: ${error.message}`);
         break; // transport / model error -> fall back to next model
       }
       lastOutput = output;
+      // 末段小调用的原文此前成功路径完全不落日志，价格锚点空了无法判断是模型没抽到还是解析丢了。
+      if (label === 'closing_copy') {
+        config.logger?.(`closing_diag stage=raw attempt=${attempt + 1} chars=${output.length} text=${output.slice(0, 12000)}`);
+        if (!config.closingDiag) config.closingDiag = {};
+        config.closingDiag.raw = output;
+        config.closingDiag.attempt = attempt + 1;
+      }
+      if (label === 'analyze') {
+        const meta = (() => {
+          try {
+            return extractJson(output);
+          } catch {
+            return null;
+          }
+        })();
+        const rawMeta = isPlainObject(meta?.video_meta) ? meta.video_meta : {};
+        config.categoryDiag = {
+          attempt: attempt + 1,
+          rawChars: output.length,
+          rawHasCategoryKey: /"category"\s*:/.test(output),
+          topCategory: meta && Object.prototype.hasOwnProperty.call(meta, 'category') ? meta.category : undefined,
+          videoMetaCategory: Object.prototype.hasOwnProperty.call(rawMeta, 'category') ? rawMeta.category : undefined,
+          keys: isPlainObject(meta) ? Object.keys(meta) : [],
+          videoMetaKeys: Object.keys(rawMeta),
+        };
+        config.logger?.(
+          `analyze_diag stage=raw attempt=${attempt + 1} chars=${output.length} `
+          + `has_category_key=${config.categoryDiag.rawHasCategoryKey} `
+          + `video_meta.category=${JSON.stringify(config.categoryDiag.videoMetaCategory ?? null)} `
+          + `top.category=${JSON.stringify(config.categoryDiag.topCategory ?? null)} `
+          + `keys=${config.categoryDiag.keys.join(',')}`,
+        );
+      }
 
       try {
         const parsed = parse ? parse(output) : extractJson(output);
@@ -675,7 +813,8 @@ async function generateJsonWithRetry({ prompt, config, label, options, parse }) 
       } catch (error) {
         errors.push(`${model} attempt ${attempt + 1}: ${error.message}`);
         // 把原始输出尾巴一起打出来：模型吐了什么形状的坏 JSON，只有日志能回答。
-        config.logger?.(`${label}: ${errors[errors.length - 1]} | raw: ${tailText(output, 300)}`);
+        const rawLog = label === 'closing_copy' ? output.slice(0, 12000) : tailText(output, 300);
+        config.logger?.(`${label}: ${errors[errors.length - 1]} | raw: ${rawLog}`);
       }
     }
   }
@@ -760,6 +899,7 @@ async function describeKeyframes(frames, config) {
       model: config.visionModel,
       prompt,
       images,
+      label: `vision_${start / VISION_BATCH_SIZE + 1}`,
     });
     descriptions.push(text.trim() || `（批次 ${start / VISION_BATCH_SIZE + 1} 无描述）`);
   }
@@ -907,7 +1047,8 @@ ${visualNotes}
 
 【输出要求】
 只输出一个合法 JSON 对象，禁止 markdown 代码块，禁止任何解释文字，禁止尾随逗号。所有文本使用简体中文。
-**不要输出 video_meta / transcript / url / title / duration_sec** —— 这些由系统自动填写，你只输出下面列出的字段。
+**不要输出 transcript / url / title / duration_sec**（系统会用媒体结果覆盖这几项，但不要因此省略整个 video_meta）。
+**category 必填**：写在顶层字段 category，并在 video_meta.category 再写一次相同的值。只能从「家清、美妆、食品、服饰、数码、母婴、其他」里选一个最接近的，不要写「未分类」，不要省略，不要照抄字段说明。牙膏、护肤、彩妆归美妆，清洁剂归家清。
 长度限制（重要）：plot_beats[].copy 不超过 30 字（只写该拍最关键的一句），visual 不超过 25 字；只写 4 拍；整体输出不超过 900 字。
 全部文本一律使用**简体中文**（不要繁体字）。
 
@@ -915,12 +1056,13 @@ ${visualNotes}
 **用词纠错**：转录由语音识别生成，可能有同音错字（如「漱口→竖口」「氟→浮」「色修→生物霉」「色素菌斑→色字均斑」），引用前按上下文与画面纠正。**商品名称以【原始文案】的话题标签字面为准**（如「#usmile色修牙膏」→ 一律写「usmile 色修牙膏」），禁止沿用转录里的错字变体。
 严格使用以下结构（字段名不可更改）：
 {
+  "category": "家清 | 美妆 | 食品 | 服饰 | 数码 | 母婴 | 其他（必填，只写其中一个）",
   "video_meta": {
     "platform": "${meta.platform}",
     "url": ${JSON.stringify(input)},
     "title": ${JSON.stringify(meta.title)},
     "duration_sec": ${meta.duration_sec},
-    "category": "电商品类（如 家清/美妆/食品/服饰/数码/母婴/其他）",
+    "category": "与顶层 category 相同",
     "transcript": [{"start": 0.0, "end": 2.5, "text": "原文"}]
   },
   "hook_3s": {
@@ -1055,6 +1197,27 @@ export function extractBrandFromSourceText(sourceText) {
   return brand || first;
 }
 
+/**
+ * 类目只信模型写出的短文本。
+ * 顶层 category 和 video_meta.category 都认（云端模型会按「别输出 video_meta」把类目漏掉，
+ * 本地模型则写在 video_meta 里）。字段说明原文、空白都不当成类目，回落「未分类」。
+ */
+export function resolveCategory(parsed) {
+  const raw = isPlainObject(parsed) ? parsed : {};
+  const meta = isPlainObject(raw.video_meta) ? raw.video_meta : {};
+  const fromMeta = cleanCategory(meta.category);
+  const fromTop = cleanCategory(raw.category);
+  return fromMeta || fromTop || '未分类';
+}
+
+function cleanCategory(value) {
+  const text = asString(value).replace(/\s+/g, '').trim();
+  if (!text) return '';
+  if (text.includes('电商品类') || text.includes('如家清') || text.includes('必填') || text.includes('与顶层')) return '';
+  if (text.length > 8) return '';
+  return text;
+}
+
 function normalizeAnalysis(parsed, { input, manifest }) {
   const rawMeta = isPlainObject(parsed.video_meta) ? parsed.video_meta : {};
   const rawHook = isPlainObject(parsed.hook_3s) ? parsed.hook_3s : {};
@@ -1072,7 +1235,7 @@ function normalizeAnalysis(parsed, { input, manifest }) {
       url: input,
       title: asString(manifest.title || rawMeta.title),
       duration_sec: Number.isFinite(duration) ? duration : 0,
-      category: asString(rawMeta.category, '未分类'),
+      category: resolveCategory(parsed),
       transcript: Array.isArray(rawMeta.transcript) && rawMeta.transcript.length > 0
         ? rawMeta.transcript
         : Array.isArray(manifest.transcript)
@@ -1116,12 +1279,22 @@ export async function analyzeVideo({ input, workRoot, sourceText } = {}, options
   const sharedText = normalizeSourceText(sourceText);
 
   const config = resolveConfig(options);
+  config.llmTimings = [];
+  const analyzeStarted = Date.now();
   const baseWorkRoot = workRoot || process.env.TREND_WORK_ROOT || os.tmpdir();
   await fsp.mkdir(baseWorkRoot, { recursive: true });
   const workDir = await fsp.mkdtemp(path.join(baseWorkRoot, 'trend-'));
 
   try {
+    const mediaStarted = Date.now();
     const manifest = await runMediaExtraction({ input: url, workDir, config, sourceText: sharedText });
+    recordLlmTiming(config, {
+      label: 'media_extract',
+      ms: Date.now() - mediaStarted,
+      transcript_lines: Array.isArray(manifest.transcript) ? manifest.transcript.length : 0,
+      frames: Array.isArray(manifest.frames) ? manifest.frames.length : 0,
+      duration_sec: Number(manifest.duration_sec) || 0,
+    });
     const frames = sampleFrames(manifest.frames, MAX_FRAMES);
     const visualNotes = await describeKeyframes(frames, config);
 
@@ -1141,8 +1314,19 @@ export async function analyzeVideo({ input, workRoot, sourceText } = {}, options
     if (hook && hook.copy_hook) normalized.hook_3s = { ...normalized.hook_3s, ...hook };
     // 小调用成功则以其为准，失败则保留主调用结果（合并函数内部处理）。
     normalized.closing_copy = mergeClosingCopy(normalized.closing_copy, closing);
+    if (config.categoryDiag) config.categoryDiag.normalized = normalized.video_meta.category;
+    config.logger?.(
+      `analyze_diag stage=normalized category=${JSON.stringify(normalized.video_meta.category)} `
+      + `price_anchor=${JSON.stringify(normalized.closing_copy.price_anchor)}`,
+    );
     return normalized;
   } finally {
+    recordLlmTiming(config, { label: 'analyze_total', ms: Date.now() - analyzeStarted });
+    if (options && typeof options === 'object') {
+      options.llmTimings = config.llmTimings.slice();
+      options.categoryDiag = config.categoryDiag || null;
+      options.closingDiag = config.closingDiag || null;
+    }
     if (!config.keepWorkDir) {
       await fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
     }
@@ -1436,15 +1620,27 @@ async function analyzeClosingCopy({ manifest, visualNotes, config }) {
       options: { num_predict: CLOSING_NUM_PREDICT },
       parse: parseClosingJson,
     });
-    const closing = filterClosingBySignal(normalizeClosingCopy(parsed));
+    const beforeFilter = normalizeClosingCopy(parsed);
+    const closing = filterClosingBySignal(beforeFilter);
+    if (!config.closingDiag) config.closingDiag = {};
+    config.closingDiag.parsed = parsed;
+    config.closingDiag.beforeFilter = beforeFilter;
+    config.closingDiag.afterFilter = closing;
+    config.logger?.(`closing_diag stage=parsed ${JSON.stringify(parsed)}`);
+    config.logger?.(`closing_diag stage=before_filter ${JSON.stringify(beforeFilter)}`);
+    config.logger?.(`closing_diag stage=after_filter ${JSON.stringify(closing)}`);
     if (!hasClosingContent(closing)) {
       // 片尾确实没有逼单段 —— 如实返回空，不伪造。
       config.logger?.('closing_copy: 末段抽取没有拿到逼单话术，交回主调用结果');
+      config.closingDiag.kept = false;
       return null;
     }
+    config.closingDiag.kept = true;
     return closing;
   } catch (error) {
     // A missing closing copy must not sink the whole analysis.
+    if (!config.closingDiag) config.closingDiag = {};
+    config.closingDiag.error = error.message;
     config.logger?.(`closing_copy: ${error.message}`);
     return null;
   }
