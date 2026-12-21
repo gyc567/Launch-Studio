@@ -244,6 +244,15 @@ export function resolveConfig(options = {}) {
     // 云端 max_tokens 可配：推理型模型（MiniMax 等）会把 token 花在 reasoning 上，
     // 8192 可能不够用而 content 为空。0 表示用默认值。
     llmCloudMaxTokens: Number(options.llmCloudMaxTokens || process.env.TREND_LLM_CLOUD_MAX_TOKENS || 0) || 0,
+    // 推理强度：MiniMax 等推理型模型默认 reasoning_effort=max，推理 token 会是实际输出的十几倍，
+    // 实测一次真实拆解 32k 推理 token 换来 2.7k 字符输出、耗时 7 分 20 秒。
+    // 设成 low/medium 可以显著压缩耗时（值本身由云端模型决定）。
+    // 默认 low；写 auto 表示不传该参数、走云端默认（推理型模型通常=max）。
+    llmCloudReasoningEffort: (() => {
+      const raw = String(options.llmCloudReasoningEffort ?? process.env.TREND_LLM_CLOUD_REASONING_EFFORT ?? 'low').trim().toLowerCase();
+      // 'auto' / 'default' / 'max' 都交给云端自己决定（max 就是推理模型的默认档）
+      return raw === 'auto' || raw === 'default' ? '' : raw;
+    })(),
     llmTimeoutMs: Number(
       options.llmTimeoutMs || process.env.TREND_LLM_TIMEOUT_MS
       || process.env.TREND_OLLAMA_TIMEOUT_MS || DEFAULT_OLLAMA_TIMEOUT_MS,
@@ -565,6 +574,7 @@ async function callOpenAICompatible({ config, model, prompt, images, options, la
     max_tokens: maxTokens,
     stream: false,
   };
+  if (config.llmCloudReasoningEffort) payload.reasoning_effort = config.llmCloudReasoningEffort;
   const started = Date.now();
   const baseTiming = {
     label: label || 'llm',
@@ -573,6 +583,7 @@ async function callOpenAICompatible({ config, model, prompt, images, options, la
     images: Array.isArray(images) ? images.length : 0,
     image_chars: imagePayloadChars(images),
     max_tokens: maxTokens,
+    reasoning_effort: config.llmCloudReasoningEffort || undefined,
   };
   const finishTiming = (extra) => recordLlmTiming(config, {
     ...baseTiming,
@@ -1576,9 +1587,13 @@ ${tailVisual || '（没有取到片尾画面）'}
 所有文本一律使用**简体中文**（不要繁体字）。
 每个文本字段不超过 ${CLOSING_FIELD_MAX} 字；compliance_risks 最多 ${CLOSING_MAX_RISKS} 条。
 **只摘录原片片尾真实说过的话，不要改写、不要编造**；片尾没有的字段写空字符串，compliance_risks 没有就写 []。
-⚠️ **片尾通篇没有价格/促销/稀缺/购买引导的话，三个字段必须全部写成空字符串**。
-片尾的普通台词（叙述、总结、闲聊、剧情对白）**不是**逼单话术，绝对不要拿来填这三个字段。
-宁可三个字段全空，也不要填一句片尾的普通台词。
+⚠️ **三个字段各自独立判断**：
+- 功效宣称（"清新口气24小时""锁白16小时""七天美白十倍"）属于 compliance_risks，**不是**逼单话术；
+  但**绝不能**因为片尾里堆着功效宣称，就判定整段没有逼单话术。
+- 只要片尾出现购买动作、购买数量、折算价格（例如"买三支试试""买两支更划算""一支不到一杯奶茶钱"），
+  就把它**原样**摘进 price_anchor。它混在一堆功效宣称里也照样要摘。
+- 找不到的字段才留空字符串；**只缺一个就只空那一个，不要把三个一起清空**。
+- 叙述、总结、闲聊、剧情对白确实不是逼单话术，不要拿来填这三个字段。
 严格使用以下结构（字段名不可更改）：
 {
   "price_anchor": "价格锚定话术原文（如「一杯奶茶钱」「买三支试试」，没有则空字符串）",

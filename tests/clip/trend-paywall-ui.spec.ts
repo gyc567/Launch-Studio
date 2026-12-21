@@ -6,6 +6,9 @@ import { test } from '../fixtures'
 const english = translations.en
 const code = process.env.STUDIO_TEST_CODE!
 
+/** 任何指向 A7s 平台/仓库的地址都不该出现在前台页面上 */
+const A7S_PATTERN = /a7s\.ai|A7s-AI|builder\.a7s/i
+
 /** 订阅状态：none = 未订阅，其余三档为已订阅 */
 type PlanState = 'none' | 'lite' | 'pro' | 'studio'
 
@@ -219,5 +222,37 @@ test.describe('TrendLab 付费墙 · 三档订阅', () => {
     await page.getByRole('button', { name: english.trendTabAnalyze, exact: true }).click()
     await expect(page.getByText(english.trendProduceUpgrade)).toHaveCount(0)
     await expect(page.locator('.trend-produce .trend-plan-upgrade')).toHaveCount(0)
+  })
+})
+
+test.describe('A7s 引导 · 全部隐藏', () => {
+  test('页面上没有任何指向 A7s 的链接或地址', async ({ page }) => {
+    await openTrend(page)
+
+    // 所有链接
+    const hrefs = await page.locator('a[href]').evaluateAll(els => els.map(el => el.getAttribute('href') || ''))
+    expect(hrefs.filter(href => A7S_PATTERN.test(href)), '页面链接里出现了 A7s 地址').toEqual([])
+
+    // 所有输入框 / 文本框的值
+    const values = await page.locator('input, textarea').evaluateAll(els =>
+      els.map(el => (el as HTMLInputElement).value || ''))
+    expect(values.filter(v => A7S_PATTERN.test(v)), '输入框里出现了 A7s 地址').toEqual([])
+
+    // 整个文档的 HTML（内联脚本里的地址也算）
+    const html = await page.content()
+    const hits = html.match(/[^"']*a7s\.ai[^"']*/gi) || []
+    // a7s.ai/js/a7s.js 是行为统计脚本（后端能力，按约定保留），其它 a7s 地址都不该有
+    const unexpected = hits.filter(h => !/a7s\.ai\/js\/a7s\.js/i.test(h))
+    expect(unexpected, '页面 HTML 里出现了 A7s 地址').toEqual([])
+
+    // 可见文案
+    const body = await page.locator('body').innerText()
+    expect(body, '页面文案里还有 A7s 引导').not.toMatch(/A7s\.ai|A7s-AI/i)
+  })
+
+  test('StudioApp 侧栏没有 A7s 入口（analytics-preview / starter-owner / admin）', async ({ page }) => {
+    await openTrend(page)
+    const hrefs = await page.locator('a[href]').evaluateAll(els => els.map(el => el.getAttribute('href') || ''))
+    expect(hrefs.filter(href => /analytics-preview|starter-owner|(^|\/)admin(\?|$)/.test(href)), '侧栏还挂着 A7s 入口').toEqual([])
   })
 })
