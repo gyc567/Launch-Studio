@@ -335,7 +335,9 @@ function TrendProducePanel({ job, text }: { job: ProduceJob; text: Messages }) {
     </div>}
     {failed && <p role="alert" className="error">{job.error || text.trendProduceFailed}</p>}
     {job.status === 'completed' && <div className="trend-produce-result">
-      <video className="trend-produce-video" controls preload="metadata" src={`${base}/file/film`} />
+      <video className="trend-produce-video" controls preload="metadata" src={`${base}/file/film`}>
+        <track kind="captions" label={text.captions} />
+      </video>
       <div className="trend-actions">
         <a className="text-button" href={`${base}/file/film`} download>
           <Icon name="download" />{text.trendProduceDownload}
@@ -971,7 +973,7 @@ export function TrendLab({
   const unlockLabel = allowed ? text.trendPlanUpgradeLink : text.clipSubscribe
 
   return <div className="trend-panel">
-    <div className="trend-subtabs" role="group" aria-label={text.trend}>
+    <fieldset className="trend-subtabs" aria-label={text.trend}>
       <button type="button" className="trend-subtab" aria-pressed={tab === 'feed'}
         aria-controls="trend-panel-feed" onClick={() => switchTab('feed')}>
         <Icon name="chart" />{text.trendTabFeed}
@@ -980,7 +982,7 @@ export function TrendLab({
         aria-controls="trend-panel-analyze" onClick={() => switchTab('analyze')}>
         <Icon name="video" />{text.trendTabAnalyze}
       </button>
-    </div>
+    </fieldset>
 
     <section className="trend-status" aria-label={text.trendPlan}>
       <div className="trend-status-main">

@@ -719,7 +719,7 @@ audio { max-width: 100%; }
 }
 
 /* 每日爆款流 TrendLab（S2）：模式子 Tab、数据源健康条、爆款卡片与对标账号库 */
-.trend-subtabs { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.trend-subtabs { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 .trend-subtab {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px;
   min-height: 36px; padding: 6px 15px; border-radius: 999px; font-size: 13.5px; font-weight: 550;
@@ -734,7 +734,7 @@ audio { max-width: 100%; }
 .trend-subtab[aria-pressed="true"] svg { color: var(--a7s-on-ink); }
 .trend-analyze-panel, .trend-feed-panel { display: grid; gap: 16px; align-content: start; }
 .trend-feed-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-.trend-feed-filters { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.trend-feed-filters { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 .trend-filter-chip {
   min-height: 32px; padding: 4px 13px; border-radius: 999px; font-size: 13px; font-weight: 500;
   border: 1px solid var(--a7s-hairline); background: var(--a7s-paper); color: var(--a7s-ink-muted);

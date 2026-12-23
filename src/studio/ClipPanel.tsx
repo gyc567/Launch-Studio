@@ -158,8 +158,7 @@ export function ClipPanel({
         if (active) setError(text.clipFailed)
       })
     return () => { active = false }
-    // biome-ignore lint/correctness/useExhaustiveDependencies: 只在挂载时读一次门禁状态
-  }, [])
+  }, [text.clipFailed])
 
   // 读回上次保存的词表（M6）：刷新页面不丢用户的题材与自定义词
   useEffect(() => {

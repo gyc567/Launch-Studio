@@ -259,7 +259,7 @@ export function TrendFeedPanel({ locale, locked, onAnalyze }: {
     } finally {
       if (requestId === feedRequest.current) setLoading(false)
     }
-  }, [])
+  }, [text.trendFeedLoadFailed])
 
   const loadAccounts = useCallback(async () => {
     try {
@@ -461,16 +461,16 @@ export function TrendFeedPanel({ locale, locked, onAnalyze }: {
       </div>
 
       <div className="trend-feed-toolbar">
-        <div className="trend-feed-filters" role="group" aria-label={text.trendTabFeed}>
+        <fieldset className="trend-feed-filters" aria-label={text.trendTabFeed}>
           {FILTERS.map(option => <button type="button" key={option.id}
             className="trend-filter-chip" aria-pressed={filter === option.id}
             disabled={refreshing} onClick={() => { setFilter(option.id); setCopiedId(null) }}>
             {text[option.label]}
           </button>)}
-        </div>
+        </fieldset>
       </div>
 
-      <div className="trend-source-bar" aria-label={text.trendFeedHotlist}>
+      <section className="trend-source-bar" aria-label={text.trendFeedHotlist}>
         <div className="trend-source-item">
           <span className="trend-card-label">{text.trendFeedHotlist}</span>
           {hotlist ? hotlist.ok ? (
@@ -517,7 +517,7 @@ export function TrendFeedPanel({ locale, locked, onAnalyze }: {
         </div>
 
         {showGuide && seed && !seed.ok && <p className="trend-source-guide">{text.trendFeedConfigText}</p>}
-      </div>
+      </section>
 
       {refreshing && <p role="status" className="trend-hint">{text.trendFeedRefreshing}</p>}
       {errorMessage && <p role="alert" className="error">{errorMessage}</p>}

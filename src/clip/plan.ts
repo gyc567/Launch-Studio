@@ -157,10 +157,11 @@ export function speechDensity(text: string, seconds: number): number {
 export function hookHits(text: string): string[] {
   const hits: string[] = []
   const re = new RegExp(HOOK_RE.source, HOOK_RE.flags)
-  let m: RegExpExecArray | null
-  while ((m = re.exec(text)) !== null) {
+  let m = re.exec(text)
+  while (m !== null) {
     hits.push(m[0])
     if (hits.length >= 8) break
+    m = re.exec(text)
   }
   return hits
 }

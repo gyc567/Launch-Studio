@@ -336,7 +336,10 @@ async function testComfyProvider() {
     assert.equal(result.code, 0, `退出码 ${result.code}\n${result.stdout}${result.stderr}`);
     assert.ok(fs.existsSync(argvLog), 'gen_local_frames.py 没有被调用');
     const argv = JSON.parse(fs.readFileSync(argvLog, 'utf8'));
-    assert.deepEqual(argv, ['--shotlist', FIXTURE_SHOTLIST, '--out', framesDir, '--shots', 'S01,S02']);
+    assert.deepEqual(
+      argv.map((arg, i) => (argv[i - 1] === '--shotlist' || argv[i - 1] === '--out' ? fs.realpathSync(arg) : arg)),
+      ['--shotlist', fs.realpathSync(FIXTURE_SHOTLIST), '--out', fs.realpathSync(framesDir), '--shots', 'S01,S02'],
+    );
     assert.ok(fs.existsSync(path.join(framesDir, 'S01.png')), '帧没有落到 out 目录');
     assert.ok(result.stdout.includes('provider=comfy'), '没有说明走的是 comfy');
   });
@@ -348,7 +351,10 @@ async function testComfyProvider() {
     });
     assert.equal(result.code, 0, `退出码 ${result.code}`);
     const argv = JSON.parse(fs.readFileSync(argvLog, 'utf8'));
-    assert.deepEqual(argv, ['--shotlist', FIXTURE_SHOTLIST, '--out', framesDir]);
+    assert.deepEqual(
+      argv.map((arg, i) => (argv[i - 1] === '--shotlist' || argv[i - 1] === '--out' ? fs.realpathSync(arg) : arg)),
+      ['--shotlist', fs.realpathSync(FIXTURE_SHOTLIST), '--out', fs.realpathSync(framesDir)],
+    );
   });
 
   await checkAsync('TREND_IMAGE_PROVIDER=comfy 时不会碰即梦 CLI', async () => {
