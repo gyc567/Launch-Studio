@@ -43,6 +43,8 @@ function Landscape() {
   </svg>
 }
 
+// 恢复 A7s 入口时取消下面注释块，并重新用上这份文案。
+// biome-ignore lint/correctness/noUnusedVariables: 留给注释中的 A7s 入口恢复
 const examples: Record<Locale, [string, string]> = {
   en: ['Try the studio', 'Explore behavior analytics sample'],
   zh: ['体验短剧工作台', '查看行为分析示例'],
@@ -57,6 +59,7 @@ const examples: Record<Locale, [string, string]> = {
 export function Wish({ locale, enter, interactive, openGrowth }: {
   locale: Locale; interactive: boolean; enter: () => void; openGrowth?: () => void
 }) {
+  void openGrowth
   // undefined until the browser hands off the field, null for an untouched
   // preset, and a string (including an intentional empty string) for edits.
   const [draft, setDraft] = useState<string | null>()

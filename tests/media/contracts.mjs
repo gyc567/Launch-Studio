@@ -366,6 +366,12 @@ test('the actual commerce adapter can refund a committed reservation after an in
 })
 
 const sample = file => fileURLToPath(new URL('../../public/sample/' + file, import.meta.url))
+const ffmpegBin = [
+  process.env.FFMPEG_PATH,
+  '/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg',
+  '/usr/local/opt/ffmpeg-full/bin/ffmpeg',
+  'ffmpeg',
+].find(candidate => candidate && (candidate === 'ffmpeg' || existsSync(candidate))) || 'ffmpeg'
 test('launch runs all configured stages and stores the actual private 15-second film and asset bundle', {
   skip: !existsSync(sample('launch-film.mp4')),
 }, async t => {
@@ -382,9 +388,9 @@ test('launch runs all configured stages and stores the actual private 15-second 
   const posted = []
   const providerAssets = {
     image: readFileSync(sample('poster.jpg')),
-    video: execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=270x480:r=30:d=5',
+    video: execFileSync(ffmpegBin, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=270x480:r=30:d=5',
       '-c:v', 'libx264', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1']),
-    voice: execFileSync('ffmpeg', ['-v', 'error', '-ss', '0.5', '-i', sample('voiceover.mp3'), '-t', '2',
+    voice: execFileSync(ffmpegBin, ['-v', 'error', '-ss', '0.5', '-i', sample('voiceover.mp3'), '-t', '2',
       '-c:a', 'libmp3lame', '-f', 'mp3', 'pipe:1']),
   }
   const tasks = new Map()

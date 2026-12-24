@@ -9,7 +9,6 @@ import { BEAT_GENRES, getGenre, resolveDictionary } from '../../src/clip/beat-di
 const root = new URL('../../', import.meta.url)
 const sampleVtt = readFileSync(fileURLToPath(new URL('public/sample/captions.vtt', root)), 'utf8')
 const cues = parseVtt(sampleVtt)
-const beatCues = cues.map((c, i) => ({ index: i, start: c.start, end: c.end, text: c.text }))
 
 test('内置题材表齐全且 id 唯一', () => {
   assert.ok(BEAT_GENRES.length >= 6, '题材太少')

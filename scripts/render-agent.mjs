@@ -136,6 +136,8 @@ function resolveBinary(_name, candidates) {
 
 const FFMPEG = resolveBinary('ffmpeg', [
   process.env.FFMPEG_PATH,
+  '/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg',
+  '/usr/local/opt/ffmpeg-full/bin/ffmpeg',
   '/opt/homebrew/bin/ffmpeg',
   '/usr/local/bin/ffmpeg',
   '/usr/bin/ffmpeg',
@@ -145,6 +147,8 @@ const FFMPEG = resolveBinary('ffmpeg', [
 const FFPROBE = resolveBinary('ffprobe', [
   process.env.FFPROBE_PATH,
   FFMPEG ? path.join(path.dirname(FFMPEG), 'ffprobe') : null,
+  '/opt/homebrew/opt/ffmpeg-full/bin/ffprobe',
+  '/usr/local/opt/ffmpeg-full/bin/ffprobe',
   '/opt/homebrew/bin/ffprobe',
   '/usr/local/bin/ffprobe',
   '/usr/bin/ffprobe',

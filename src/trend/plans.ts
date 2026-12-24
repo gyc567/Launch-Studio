@@ -2,8 +2,11 @@
  * 爆款拆解 TrendLab · 三档订阅套餐与门禁。
  *
  *   lite    99 元/月：30 条/月拆解，仅结构化拆解报告
- *   pro    199 元/月：150 条/月拆解 + 商品卡（FABE）+ 一键二创剧本 + 一键出片（主推）
- *   studio 299 元/月：500 条/月拆解 + 二创剧本一键进一键剪辑 / AI 出片
+ *   pro    199 元/月：150 条/月拆解 + 商品卡（FABE）+ 一键二创剧本 + 150 条/月出片（主推）
+ *   studio 299 元/月：500 条/月拆解 + 300 条/月出片 + 二创剧本一键进一键剪辑 / AI 出片
+ *
+ * 出片会走出图，云端单条约 0.60 元。拆解额度可以给高，出片额度必须单独封顶，
+ * 否则 299 档按 500 条出片会亏本。
  *
  * 与 clipEntitlement 同一口径：commerce 未启用时走本地演示模式（默认 pro 权益放行）；
  * commerce 启用后必须有有效订阅，否则一律锁住（宁可锁住，不误放行）。
@@ -18,6 +21,7 @@ export interface TrendPlan {
   currency: 'CNY'
   period: 'month'
   monthlyAnalyses: number
+  monthlyProduces: number
   canRemix: boolean
   canRender: boolean
   features: readonly string[]
@@ -33,6 +37,7 @@ export const TREND_PLANS: Record<TrendPlanId, TrendPlan> = {
     currency: 'CNY',
     period: 'month',
     monthlyAnalyses: 30,
+    monthlyProduces: 0,
     canRemix: false,
     canRender: false,
     features: [
@@ -49,13 +54,14 @@ export const TREND_PLANS: Record<TrendPlanId, TrendPlan> = {
     currency: 'CNY',
     period: 'month',
     monthlyAnalyses: 150,
+    monthlyProduces: 150,
     canRemix: true,
     canRender: true,
     features: [
       '拆解版全部能力（150 条/月）',
       '自定义商品卡（FABE）',
       '结合商品卡一键二创剧本 / 分镜',
-      '二创剧本一键出片（成片 / 封面 / 素材包）',
+      '二创剧本一键出片（150 条/月；成片 / 封面 / 素材包）',
     ],
   },
   studio: {
@@ -65,10 +71,12 @@ export const TREND_PLANS: Record<TrendPlanId, TrendPlan> = {
     currency: 'CNY',
     period: 'month',
     monthlyAnalyses: 500,
+    monthlyProduces: 300,
     canRemix: true,
     canRender: true,
     features: [
-      '二创版全部能力（500 条/月）',
+      '二创版全部能力（500 条/月拆解）',
+      '一键出片 300 条/月',
       '二创剧本一键送一键剪辑 / AI 出片',
       '多账号商品库与发布包导出',
     ],
@@ -105,6 +113,7 @@ export interface TrendEntitlement {
   planId: TrendPlanId | null
   plan: TrendPlan | null
   monthlyAnalyses: number
+  monthlyProduces: number
   canRemix: boolean
   canRender: boolean
   plans: readonly TrendPlan[]
@@ -135,6 +144,7 @@ export function trendEntitlement(input: TrendEntitlementInput): TrendEntitlement
       planId: plan.id,
       plan,
       monthlyAnalyses: plan.monthlyAnalyses,
+      monthlyProduces: plan.monthlyProduces,
       canRemix: plan.canRemix,
       canRender: plan.canRender,
       plans: TREND_PLAN_LIST,
@@ -149,6 +159,7 @@ export function trendEntitlement(input: TrendEntitlementInput): TrendEntitlement
       planId: plan.id,
       plan,
       monthlyAnalyses: plan.monthlyAnalyses,
+      monthlyProduces: plan.monthlyProduces,
       canRemix: plan.canRemix,
       canRender: plan.canRender,
       plans: TREND_PLAN_LIST,
@@ -162,6 +173,7 @@ export function trendEntitlement(input: TrendEntitlementInput): TrendEntitlement
       planId: null,
       plan: null,
       monthlyAnalyses: 0,
+      monthlyProduces: 0,
       canRemix: false,
       canRender: false,
       plans: TREND_PLAN_LIST,
@@ -174,6 +186,7 @@ export function trendEntitlement(input: TrendEntitlementInput): TrendEntitlement
     planId: null,
     plan: null,
     monthlyAnalyses: 0,
+    monthlyProduces: 0,
     canRemix: false,
     canRender: false,
     plans: TREND_PLAN_LIST,

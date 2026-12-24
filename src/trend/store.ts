@@ -4,7 +4,7 @@
  * 复用项目唯一的 D1 绑定 `env.RATE_LIMIT_DB`：
  *   starter_trend_analyses  拆解历史（completed 存结构化 JSON，failed 存错误原因）
  *   starter_trend_products  用户商品卡（FABE + 人群 + 价格锚点）
- *   starter_trend_usage     按自然月（UTC YYYY-MM）统计拆解用量
+ *   starter_trend_usage     按自然月（UTC YYYY-MM）统计拆解用量与出片用量
  *   starter_trend_feed      每日爆款流（hotlist 全站共享；seed 按 profile_id 隔离）
  *   starter_trend_accounts  种子账号（按 profile_id 隔离，记录上次同步时间与错误）
  *   starter_trend_jobs      一键出片任务（按 profile_id 隔离，记录渲染机 job_id 与进度）
@@ -285,6 +285,7 @@ async function ensureSchema(db: TrendD1): Promise<void> {
       profile_id TEXT NOT NULL,
       month TEXT NOT NULL,
       count INTEGER NOT NULL DEFAULT 0,
+      produce_count INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (profile_id, month)
     )`,
     `CREATE TABLE IF NOT EXISTS ${FEED_TABLE} (
@@ -339,6 +340,11 @@ async function ensureSchema(db: TrendD1): Promise<void> {
   ]
   try {
     for (const sql of statements) await db.prepare(sql).run()
+    try {
+      await db.prepare(`ALTER TABLE ${USAGE_TABLE} ADD COLUMN produce_count INTEGER NOT NULL DEFAULT 0`).run()
+    } catch {
+      // 列已存在（新库建表时已带上，或迁移 0007 已跑过）
+    }
   } catch {
     // 建表失败不致命：下面的读写会各自报错并被如实处理
   }
@@ -677,6 +683,80 @@ export async function consumeAnalysisQuota(
     remaining: Math.max(0, safeLimit - used),
     month,
   }
+}
+
+export async function getMonthlyProduceUsage(
+  env: TrendStoreEnv,
+  profileId: string,
+  month = currentMonth(),
+): Promise<number> {
+  const db = env.RATE_LIMIT_DB
+  if (!db || !profileId) return 0
+  try {
+    await ensureSchema(db)
+    const row = await db
+      .prepare(`SELECT produce_count AS produceCount FROM ${USAGE_TABLE} WHERE profile_id = ? AND month = ?`)
+      .bind(profileId, month)
+      .first<{ produceCount: number }>()
+    return Math.max(0, Number(row?.produceCount) || 0)
+  } catch {
+    return 0
+  }
+}
+
+/** 原子递增本月出片用量；与拆解额度同一套 WHERE 上限，并发不会超扣。 */
+export async function consumeProduceQuota(
+  env: TrendStoreEnv,
+  profileId: string,
+  limit: number,
+  month = currentMonth(),
+): Promise<TrendQuotaResult> {
+  const db = requireDb(env, profileId)
+  await ensureSchema(db)
+  const safeLimit = Math.max(0, Math.floor(limit) || 0)
+  const before = await getMonthlyProduceUsage(env, profileId, month)
+  if (safeLimit <= 0 || before >= safeLimit) {
+    return { allowed: false, used: before, limit: safeLimit, remaining: 0, month }
+  }
+  const write = await db
+    .prepare(
+      `INSERT INTO ${USAGE_TABLE} (profile_id, month, count, produce_count)
+       VALUES (?, ?, 0, 1)
+       ON CONFLICT(profile_id, month) DO UPDATE
+         SET produce_count = produce_count + 1
+         WHERE produce_count < ?`,
+    )
+    .bind(profileId, month, safeLimit)
+    .run()
+  const changes = readChanges(write)
+  const used = await getMonthlyProduceUsage(env, profileId, month)
+  const allowed = changes !== null ? changes === 1 : used === before + 1
+  return {
+    allowed,
+    used,
+    limit: safeLimit,
+    remaining: Math.max(0, safeLimit - used),
+    month,
+  }
+}
+
+/** 出片任务没真正受理成功时退回 1 条额度，避免渲染机失败白扣。 */
+export async function refundProduceQuota(
+  env: TrendStoreEnv,
+  profileId: string,
+  month = currentMonth(),
+): Promise<number> {
+  const db = requireDb(env, profileId)
+  await ensureSchema(db)
+  await db
+    .prepare(
+      `UPDATE ${USAGE_TABLE}
+          SET produce_count = CASE WHEN produce_count > 0 THEN produce_count - 1 ELSE 0 END
+        WHERE profile_id = ? AND month = ?`,
+    )
+    .bind(profileId, month)
+    .run()
+  return getMonthlyProduceUsage(env, profileId, month)
 }
 
 /* -------------------------------------------------------------------------- */

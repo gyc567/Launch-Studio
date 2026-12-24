@@ -41,7 +41,7 @@ const TREND_PLAN_META: Record<TrendPlan['id'], {
       '150 teardowns per month',
       'Custom product cards (FABE)',
       'One-click remix scripts & shotlists',
-      'One-click render (video / cover / ZIP kit)',
+      'One-click render, 150 films per month (video / cover / ZIP kit)',
     ],
   },
   studio: {
@@ -53,6 +53,7 @@ const TREND_PLAN_META: Record<TrendPlan['id'], {
     enDesc: 'High-volume quota with direct handoff to Clip & AI rendering.',
     enFeatures: [
       '500 teardowns per month',
+      '300 one-click films per month',
       'Direct handoff to Clip / AI rendering',
       'Multi-account product library & publish kits',
     ],

@@ -40,7 +40,6 @@ import {
   resolveCategory,
   callOllama,
   resolveConfig,
-  DEFAULT_TEXT_MODEL,
   DEFAULT_VISION_MODEL,
 } from './trend-pipeline.mjs';
 

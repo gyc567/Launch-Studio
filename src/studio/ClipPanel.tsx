@@ -52,7 +52,7 @@ interface ClipJob {
  */
 function BeatCurveView({ plan, label }: { plan: ClipPlan; label: string }) {
   const curve = plan.beatCurve
-  if (!curve || !curve.values.length) return null
+  if (!curve?.values.length) return null
   const width = 100
   const height = 28
   const max = curve.max || 1
@@ -204,7 +204,6 @@ export function ClipPanel({
         if (active) setDictionaryState('failed')
       })
     return () => { active = false }
-    // biome-ignore lint/correctness/useExhaustiveDependencies: 只在挂载时读一次
   }, [])
 
   async function saveDictionary() {

@@ -16,8 +16,11 @@ interface EntitlementResponse {
   canRemix: boolean
   canRender: boolean
   monthlyAnalyses: number
+  monthlyProduces: number
   used: number
   remaining: number
+  produceUsed: number
+  produceRemaining: number
   stored: boolean
   message?: string
 }
@@ -426,6 +429,7 @@ function TrendPlans({ plans, currentPlanId, subscribed, used, remaining, monthly
           <p className="trend-plan-price"><strong>{plan.price}</strong> {text.clipPriceUnit}</p>
           <p className="trend-plan-meta">
             {text.trendPlanQuota.replace('{count}', String(plan.monthlyAnalyses))}
+            {plan.monthlyProduces > 0 ? ` · ${text.trendProduceQuota.replace('{count}', String(plan.monthlyProduces))}` : ''}
           </p>
           <ul className="trend-plan-features">
             {features.map(feature => <li key={feature.id} className={feature.enabled ? '' : 'is-locked'}>
@@ -533,14 +537,16 @@ export function TrendLab({
         canRemix: next.canRemix,
         canRender: next.canRender,
         monthlyAnalyses: next.monthlyAnalyses,
+        monthlyProduces: next.monthlyProduces,
       } : prev)
     }
     if (usage) {
+      const produceQuota = payload.error === 'produce_quota_exceeded'
       setGate(prev => prev ? {
         ...prev,
-        used: usage.used,
-        remaining: usage.remaining,
-        monthlyAnalyses: usage.limit,
+        ...(produceQuota
+          ? { produceUsed: usage.used, produceRemaining: usage.remaining, monthlyProduces: usage.limit }
+          : { used: usage.used, remaining: usage.remaining, monthlyAnalyses: usage.limit }),
       } : prev)
     }
   }, [])
@@ -999,6 +1005,10 @@ export function TrendLab({
           <span className="trend-card-label">{text.trendRemaining}</span>
           <strong>{gate ? gate.remaining : '—'} <small>{text.trendQuotaUnit}</small></strong>
         </div>
+        {gate?.canRender && <div className="trend-status-metric">
+          <span className="trend-card-label">{text.trendProduceTitle}</span>
+          <strong>{gate.produceRemaining ?? '—'} <small>{text.trendQuotaUnit}</small></strong>
+        </div>}
       </div>
       {paywallVisible && gate && !gate.canRemix && <p className="trend-upgrade">{text.trendUpgradeRemix}</p>}
       {gate?.message && <p className="trend-hint">{gate.message}</p>}
@@ -1372,7 +1382,7 @@ export function TrendLab({
         </div>
         <div className="trend-actions">
           <button type="button" className="primary" aria-busy={busy === 'produce'}
-            disabled={busyAny || !allowed || !gate?.canRender || !remix || !current?.id || !productId}
+            disabled={busyAny || !allowed || !gate?.canRender || !remix || !current?.id || !productId || (gate?.produceRemaining ?? 1) <= 0}
             onClick={startProduce}>
             {busy === 'produce' ? text.trendProduceBusy : text.trendProduceButton}<Icon name="video" />
           </button>
@@ -1394,7 +1404,7 @@ export function TrendLab({
       {!remix && <div className="trend-produce">
         <div className="trend-actions">
           <button type="button" className="primary" aria-busy={busy === 'produce'}
-            disabled={busyAny || !allowed || !gate?.canRender || !current?.id || !productId}
+            disabled={busyAny || !allowed || !gate?.canRender || !current?.id || !productId || (gate?.produceRemaining ?? 1) <= 0}
             onClick={startProduce}>
             {busy === 'produce' ? text.trendProduceBusy : text.trendProduceButton}<Icon name="video" />
           </button>

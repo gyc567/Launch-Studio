@@ -26,7 +26,47 @@ NAMES = {
 }
 
 
+def resolve_binary(name, env_key):
+    override = os.environ.get(env_key, "").strip()
+    candidates = [
+        override,
+        f"/opt/homebrew/opt/ffmpeg-full/bin/{name}",
+        f"/usr/local/opt/ffmpeg-full/bin/{name}",
+        name,
+    ]
+    for candidate in candidates:
+        if not candidate:
+            continue
+        if os.path.sep in candidate or candidate.startswith("/"):
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+            continue
+        found = shutil_which(candidate)
+        if found:
+            return found
+    return name
+
+
+def shutil_which(name):
+    for directory in os.environ.get("PATH", "").split(os.pathsep):
+        if not directory:
+            continue
+        full = os.path.join(directory, name)
+        if os.path.isfile(full) and os.access(full, os.X_OK):
+            return full
+    return ""
+
+
+FFMPEG = resolve_binary("ffmpeg", "FFMPEG_PATH")
+FFPROBE = resolve_binary("ffprobe", "FFPROBE_PATH")
+
+
 def command(*args, cwd):
+    binary = args[0]
+    if binary == "ffmpeg":
+        args = (FFMPEG, *args[1:])
+    elif binary == "ffprobe":
+        args = (FFPROBE, *args[1:])
     return subprocess.run(args, cwd=cwd, check=True, timeout=60,
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
 

@@ -65,6 +65,7 @@ const keys = [
   'trendPlanFeatureRender', 'trendPlanLocked', 'trendPlanSubscribe', 'trendPlanCurrent',
   'trendPlanCurrentNote', 'trendPlanQuotaUsed', 'trendPlanQuotaReset', 'trendPlanUpgrade',
   'trendPlanUpgradeLink', 'trendPlanSubscribeNote',
+  'trendProduceQuota', 'trendProduceQuotaExceeded',
 ] as const
 
 type TextKey = typeof keys[number]
@@ -172,6 +173,8 @@ export const translations = {
     'Your plan does not include one-click remix or film — upgrade to the Remix plan (199 CNY/mo) to unlock them',
     'Upgrade',
     'Subscribing unlocks teardown, remix and film. Without a plan the feed and the film stay locked.',
+    '{count} films per month',
+    'This month’s film quota is used up ({used}/{limit}). It resets next month, or upgrade your plan.',
   ),
   zh: labels(
     '短剧工作台', '试试示例', '演示模式', '想拍什么短剧？', '说清设定就够了', '一句话创意进去，分镜、首帧、配音、15 秒成片出来。',
@@ -268,6 +271,8 @@ export const translations = {
     '当前档位不含一键二创与一键出片 —— 升级到二创版（199 元/月）即可解锁',
     '去升级',
     '订阅后立即解锁拆解、二创与出片；未订阅时投喂与出片保持锁定。',
+    '每月 {count} 条出片',
+    '本月出片额度已用完（{used}/{limit}），下月自动重置或升级套餐。',
   ),
   ja: labels(
     'ローンチアシスタント', 'サンプルを試す', 'デモモード', 'どんな製品を公開しますか？', '', '製品を一文で紹介すると、ポスター、15 秒のナレーション動画、素材一式をプレビューできます。',
@@ -364,6 +369,8 @@ export const translations = {
     '現在のプランにはワンクリック再創作・映像が含まれません —— リミックス版（月額199元）で解除できます',
     'アップグレードする',
     '契約すると分解・再創作・映像が利用できます。未契約ではフィードと映像はロックされます。',
+    '毎月 {count} 本の映像',
+    '今月の映像枠を使い切りました（{used}/{limit}）。翌月にリセットされるか、プランを上げてください。',
   ),
   ko: labels(
     '출시 도우미', '예제 체험', '데모 모드', '어떤 제품을', '출시하시나요?', '제품을 한 문장으로 소개하고 포스터, 15초 내레이션 영상, 출시 자료를 미리 보세요.',
@@ -460,6 +467,8 @@ export const translations = {
     '현재 요금제에는 원클릭 재창작과 영상이 포함되지 않습니다 —— 리믹스 버전(월 199위안)으로 업그레이드하면 사용할 수 있어요',
     '업그레이드하기',
     '구독하면 분석·재창작·영상을 사용할 수 있어요. 구독 전에는 피드와 영상이 잠겨 있습니다.',
+    '매월 {count}건 영상',
+    '이번 달 영상 한도를 모두 사용했습니다({used}/{limit}). 다음 달에 초기화되거나 요금제를 올리세요.',
   ),
   de: labels(
     'Launch-Assistent', 'Beispiel ausprobieren', 'Demomodus', 'Welches Produkt', 'stellst du vor?', 'Aus einem Satz werden ein Poster, ein vertonter 15-Sekunden-Film und ein Launch-Paket.',
@@ -556,6 +565,8 @@ export const translations = {
     'Dein Tarif enthält weder One-Click-Remix noch One-Click-Film — Upgrade auf die Remix-Version (199 CNY/Monat) schaltet sie frei',
     'Upgrade',
     'Mit dem Abo werden Teardown, Remix und Film freigeschaltet. Ohne Abo bleiben Feed und Film gesperrt.',
+    '{count} Filme pro Monat',
+    'Das Film-Kontingent dieses Monats ist aufgebraucht ({used}/{limit}). Es wird nächsten Monat zurückgesetzt, oder du wechselst den Tarif.',
   ),
   fr: labels(
     'Assistant de lancement', 'Essayer un exemple', 'Mode démo', 'Quel produit', 'lancez-vous ?', 'Une phrase suffit pour obtenir une affiche, un film narré de 15 secondes et un kit de lancement.',
@@ -652,6 +663,8 @@ export const translations = {
     'Votre forfait ne comprend ni le remix en un clic ni le film en un clic — passez à la version Remix (199 CNY/mois) pour les débloquer',
     'Mettre à niveau',
     'L’abonnement débloque l’analyse, le remix et le film. Sans abonnement, le fil et le film restent bloqués.',
+    '{count} films par mois',
+    'Le quota de films de ce mois est épuisé ({used}/{limit}). Il se réinitialise le mois prochain, ou changez de forfait.',
   ),
   es: labels(
     'Asistente de lanzamiento', 'Probar un ejemplo', 'Modo de demostración', '¿Qué producto', 'vas a lanzar?', 'Una frase se convierte en un cartel, un vídeo narrado de 15 segundos y un kit de lanzamiento.',
@@ -748,6 +761,8 @@ export const translations = {
     'Tu plan no incluye el remix con un clic ni el vídeo con un clic — mejora a la versión Remix (199 CNY/mes) para desbloquearlos',
     'Mejorar plan',
     'La suscripción desbloquea el análisis, el remix y el vídeo. Sin suscripción, el feed y el vídeo siguen bloqueados.',
+    '{count} vídeos al mes',
+    'La cuota de vídeos de este mes se ha agotado ({used}/{limit}). Se reinicia el mes que viene, o mejora el plan.',
   ),
   pt: labels(
     'Assistente de lançamento', 'Experimentar um exemplo', 'Modo de demonstração', 'Que produto', 'vai lançar?', 'Uma frase transforma-se num cartaz, num vídeo narrado de 15 segundos e num kit de lançamento.',
@@ -844,6 +859,8 @@ export const translations = {
     'Seu plano não inclui o remix nem o filme em um clique — faça upgrade para a versão Remix (199 CNY/mês) para liberá-los',
     'Fazer upgrade',
     'A assinatura libera análise, remix e filme. Sem assinatura, o feed e o filme continuam bloqueados.',
+    '{count} filmes por mês',
+    'A cota de filmes deste mês acabou ({used}/{limit}). Ela reinicia no mês seguinte, ou faça upgrade do plano.',
   ),
 } satisfies Record<Locale, Copy>
 

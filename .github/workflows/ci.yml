@@ -35,6 +35,15 @@ jobs:
       - name: Install dependencies (frozen lockfile)
         run: pnpm install --frozen-lockfile
 
+      - name: Install FFmpeg, Python and caption fonts
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg python3 fonts-liberation fonts-noto-cjk
+          ffmpeg -hide_banner -version | head -1
+          python3 --version
+
       - name: Lint with Biome
         run: pnpm run lint
 

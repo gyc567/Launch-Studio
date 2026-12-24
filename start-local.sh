@@ -30,6 +30,30 @@ if [ ! -f .dev.vars ]; then
   exit 1
 fi
 
+# Homebrew 默认 ffmpeg 不含字幕滤镜；优先用 ffmpeg-full。
+for prefix in /opt/homebrew/opt/ffmpeg-full/bin /usr/local/opt/ffmpeg-full/bin; do
+  if [ -x "$prefix/ffmpeg" ]; then
+    export PATH="$prefix:$PATH"
+    export FFMPEG_PATH="$prefix/ffmpeg"
+    export FFPROBE_PATH="$prefix/ffprobe"
+    break
+  fi
+done
+
+if ! curl -sf -o /dev/null --max-time 1 http://127.0.0.1:8788/health; then
+  echo "▶ 启动本地渲染机 http://127.0.0.1:8788/"
+  node scripts/render-agent.mjs >/tmp/launch-studio-render-agent.log 2>&1 &
+  echo $! >/tmp/launch-studio-render-agent.pid
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    curl -sf -o /dev/null --max-time 1 http://127.0.0.1:8788/health && break
+    sleep 0.3
+  done
+  if ! curl -sf -o /dev/null --max-time 1 http://127.0.0.1:8788/health; then
+    echo "❌ 本地渲染机没有起来，请看 /tmp/launch-studio-render-agent.log"
+    exit 1
+  fi
+fi
+
 echo "▶ 分镜工坊 · http://localhost:5173/"
 echo "  访问码：$(grep '^DEMO_ACCESS_CODE=' .dev.vars | cut -d= -f2-)"
 echo

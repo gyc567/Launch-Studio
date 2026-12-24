@@ -463,8 +463,8 @@ export function buildClipPlan(input: PlanInput): ClipPlan {
 
   // ── 选段：节拍路径优先 ──────────────────────────────────────
   let selected: PlanCandidate[]
-  if (beatSegments && beatSegments.length) {
-    selected = beatSegments.map((seg, i) => {
+  if (beatSegments?.length) {
+    selected = beatSegments.map((seg) => {
       const ownCues = cues.filter(c => c.start >= seg.start && c.start < seg.end)
       const text = ownCues.map(c => c.text).join('')
       const span = Math.max(seg.duration, 0.001)
@@ -610,7 +610,7 @@ export function buildClipPlan(input: PlanInput): ClipPlan {
     },
     beats,
     beatCurve: beatCurve ? { step: beatCurve.step, values: beatCurve.values, max: beatCurve.max } : null,
-    strategy: beatSegments && beatSegments.length ? 'beats' : 'generic',
+    strategy: beatSegments?.length ? 'beats' : 'generic',
     dictionary: {
       genreId: dictionary.genreId,
       genreLabel: dictionary.genreLabel,

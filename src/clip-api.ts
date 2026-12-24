@@ -153,7 +153,7 @@ export async function clipSourceToken(env: ClipEnv): Promise<string | null> {
 /** 校验样片下载令牌（由 server.ts 的 /sample/ 分发调用） */
 export async function verifyClipSourceToken(
   env: ClipEnv,
-  request: Request,
+  _request: Request,
   url: URL,
 ): Promise<boolean> {
   const token = url.searchParams.get('clip')
@@ -585,7 +585,7 @@ export async function clipRender(
     }, 502)
   }
 
-  if (!job || job.status !== 'succeeded') {
+  if (job?.status !== 'succeeded') {
     return json({
       error: 'render_failed',
       message: `渲染失败：${job?.error ?? '未知错误'}`,

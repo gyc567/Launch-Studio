@@ -34,13 +34,16 @@ import { normalizeSourceText } from './trend/source-text'
 import {
   addAccount,
   consumeAnalysisQuota,
+  consumeProduceQuota,
   createJob,
+  refundProduceQuota,
   createProduct,
   currentMonth,
   deleteAccount,
   deleteProduct,
   getAnalysis,
   getJob,
+  getMonthlyProduceUsage,
   getMonthlyUsage,
   getProduct,
   listAccounts,
@@ -219,6 +222,8 @@ async function trendEntitlementHandler(
   const month = currentMonth()
   const used = storeReady ? await getMonthlyUsage(env, profile.key, month) : 0
   const limit = entitlement.monthlyAnalyses
+  const produceUsed = storeReady ? await getMonthlyProduceUsage(env, profile.key, month) : 0
+  const produceLimit = entitlement.monthlyProduces
   return json(
     {
       entitlement,
@@ -228,8 +233,11 @@ async function trendEntitlementHandler(
       canRemix: entitlement.canRemix,
       canRender: entitlement.canRender,
       monthlyAnalyses: limit,
+      monthlyProduces: produceLimit,
       used,
       remaining: Math.max(0, limit - used),
+      produceUsed,
+      produceRemaining: Math.max(0, produceLimit - produceUsed),
       month,
       stored: storeReady,
       ...(!storeReady
@@ -691,6 +699,44 @@ async function trendProduceHandler(
   }
   if (!product) return json({ error: 'product_not_found', message: '商品卡不存在。' }, 404, headers)
 
+  const month = currentMonth()
+  const produceLimit = access.monthlyProduces
+  const produceUsed = await getMonthlyProduceUsage(env, profile.key, month)
+  if (produceUsed >= produceLimit) {
+    return json(
+      {
+        error: 'produce_quota_exceeded',
+        message: `本月出片额度已用完（${produceUsed}/${produceLimit}），下月自动重置或升级套餐。`,
+        usage: { used: produceUsed, limit: produceLimit, remaining: 0, month },
+        entitlement: access,
+      },
+      429,
+      headers,
+    )
+  }
+
+  // 先扣额度再叫渲染机：出图很贵，不能等任务已经在后台跑起来才发现超限。
+  const reserved = await consumeProduceQuota(env, profile.key, produceLimit, month)
+  if (!reserved.allowed) {
+    return json(
+      {
+        error: 'produce_quota_exceeded',
+        message: `本月出片额度已用完（${reserved.used}/${reserved.limit}），下月自动重置或升级套餐。`,
+        usage: reserved,
+        entitlement: access,
+      },
+      429,
+      headers,
+    )
+  }
+  const releaseProduceQuota = async () => {
+    try {
+      await refundProduceQuota(env, profile.key, month)
+    } catch {
+      // 退回失败不掩盖真正的出片错误；用量最多多记 1 条
+    }
+  }
+
   const productPayload = {
     name: product.name,
     audience: product.audience,
@@ -723,14 +769,17 @@ async function trendProduceHandler(
         const message = response.status === 404
           ? '本地渲染机尚未支持 /remix，请更新渲染机后重新运行 pnpm run clip:agent。'
           : `二创剧本生成失败：${detail || '未知错误'}`
+        await releaseProduceQuota()
         return json({ error: 'remix_failed', message }, 502, headers)
       }
       const candidate = isRecord(payload.remix) ? payload.remix : payload
       if (!isRecord(candidate)) {
+        await releaseProduceQuota()
         return json({ error: 'remix_invalid_result', message: '本地渲染机返回的二创剧本格式不完整。' }, 502, headers)
       }
       remix = candidate
     } catch (error) {
+      await releaseProduceQuota()
       if (error instanceof AgentUnreachable) {
         return json({ error: 'render_agent_unreachable', message: TREND_AGENT_DOWN_MESSAGE }, 503, headers)
       }
@@ -765,9 +814,11 @@ async function trendProduceHandler(
       const message = response.status === 404
         ? '本地渲染机尚未支持 /produce，请更新渲染机后重新运行 pnpm run clip:agent。'
         : `出片任务提交失败：${detail || `HTTP ${response.status}`}`
+      await releaseProduceQuota()
       return json({ error: 'produce_failed', message }, 502, headers)
     }
   } catch (error) {
+    await releaseProduceQuota()
     if (error instanceof AgentUnreachable) {
       return json({ error: 'render_agent_unreachable', message: TREND_AGENT_DOWN_MESSAGE }, 503, headers)
     }
@@ -780,26 +831,10 @@ async function trendProduceHandler(
 
   const agentJobId = readAgentJobId(payload)
   if (!agentJobId) {
+    await releaseProduceQuota()
     return json(
       { error: 'produce_invalid_result', message: '本地渲染机没有返回出片任务号。' },
       502,
-      headers,
-    )
-  }
-
-  // D1 不可用时如实说没存上 —— 任务仍在渲染机后台跑，前端改用 jobId 轮询
-  if (!storeReady) {
-    return json(
-      {
-        ok: true,
-        jobId: agentJobId,
-        id: null,
-        status: 'running',
-        stored: false,
-        reason: 'd1_not_configured',
-        message: '当前部署未配置数据库，本次出片任务不会保存到历史记录。',
-      },
-      200,
       headers,
     )
   }
@@ -820,6 +855,7 @@ async function trendProduceHandler(
         status: job.status,
         progress: job.progress,
         stored: true,
+        produceUsage: reserved,
       },
       200,
       headers,

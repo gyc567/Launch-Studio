@@ -14,6 +14,7 @@ import { normalizeSourceText, splitTrendSourceText } from '../../src/trend/sourc
 import {
   addAccount,
   consumeAnalysisQuota,
+  consumeProduceQuota,
   createJob,
   createProduct,
   currentMonth,
@@ -22,7 +23,9 @@ import {
   getAccount,
   getAnalysis,
   getJob,
+  getMonthlyProduceUsage,
   getMonthlyUsage,
+  refundProduceQuota,
   getProduct,
   listAccounts,
   listAnalyses,
@@ -210,6 +213,9 @@ test('trendEntitlement：三档套餐价格、额度与功能开关', () => {
 
   assert.equal(TREND_PLANS.studio.price, 299)
   assert.equal(TREND_PLANS.studio.monthlyAnalyses, 500)
+  assert.equal(TREND_PLANS.lite.monthlyProduces, 0)
+  assert.equal(TREND_PLANS.pro.monthlyProduces, 150)
+  assert.equal(TREND_PLANS.studio.monthlyProduces, 300)
   assert.equal(TREND_PLANS.studio.canRemix, true)
   assert.equal(TREND_PLANS.studio.canRender, true)
 
@@ -219,6 +225,7 @@ test('trendEntitlement：三档套餐价格、额度与功能开关', () => {
     assert.equal(access.reason, 'subscribed')
     assert.equal(access.planId, planId)
     assert.equal(access.monthlyAnalyses, TREND_PLANS[planId].monthlyAnalyses)
+    assert.equal(access.monthlyProduces, TREND_PLANS[planId].monthlyProduces)
     assert.equal(access.canRemix, TREND_PLANS[planId].canRemix)
     assert.equal(access.canRender, TREND_PLANS[planId].canRender)
   }
@@ -230,6 +237,7 @@ test('trendEntitlement：commerce 未启用时 demo 放行并默认 pro 权益',
   assert.equal(demo.reason, 'demo')
   assert.equal(demo.planId, 'pro')
   assert.equal(demo.monthlyAnalyses, 150)
+  assert.equal(demo.monthlyProduces, 150)
   assert.equal(demo.canRemix, true)
   assert.equal(demo.canRender, true)
   assert.equal(demo.plans.length, 3)
@@ -240,6 +248,7 @@ test('trendEntitlement：未订阅与已过期一律锁住，不误放行', () =
   assert.equal(required.allowed, false)
   assert.equal(required.reason, 'subscription_required')
   assert.equal(required.monthlyAnalyses, 0)
+  assert.equal(required.monthlyProduces, 0)
   assert.equal(required.canRemix, false)
   assert.equal(required.canRender, false)
 
@@ -290,6 +299,18 @@ test('store：幂等建表（自动建表与 0003 迁移文件可重复执行）
     'starter_trend_products',
     'starter_trend_usage',
   ])
+})
+
+test('store：旧库跑 0007 后能记出片用量', async t => {
+  const sqlite = new DatabaseSync(':memory:')
+  t.after(() => sqlite.close())
+  sqlite.exec(readFileSync(new URL('../../migrations/0003_trend_lab.sql', import.meta.url), 'utf8'))
+  const before = sqlite.prepare("SELECT name FROM pragma_table_info('starter_trend_usage')").all().map(row => row.name)
+  assert.equal(before.includes('produce_count'), false)
+  sqlite.exec(readFileSync(new URL('../../migrations/0007_trend_produce_usage.sql', import.meta.url), 'utf8'))
+  const env = { RATE_LIMIT_DB: localD1(sqlite) }
+  assert.equal((await consumeProduceQuota(env, 'owner-1', 1, '2026-12')).allowed, true)
+  assert.equal(await getMonthlyProduceUsage(env, 'owner-1', '2026-12'), 1)
 })
 
 test('store：拆解保存、摘要列表（不带大 JSON）、单条详情与身份隔离', async t => {
@@ -394,6 +415,22 @@ test('store：本月用量查询、原子额度递增与并发上限', async t =
   assert.equal(burst.filter(item => item.allowed).length, 3)
   assert.equal(burst.filter(item => !item.allowed).length, 7)
   assert.equal(await getMonthlyUsage(env, 'owner-3', '2026-12'), 3)
+})
+
+test('store：出片额度与拆解额度分开计数，互不占用', async t => {
+  const { env } = memoryEnv(t)
+  assert.equal(await getMonthlyProduceUsage(env, 'owner-1', '2026-12'), 0)
+  const first = await consumeProduceQuota(env, 'owner-1', 2, '2026-12')
+  assert.deepEqual(first, { allowed: true, used: 1, limit: 2, remaining: 1, month: '2026-12' })
+  assert.equal((await consumeAnalysisQuota(env, 'owner-1', 2, '2026-12')).used, 1)
+  assert.equal(await getMonthlyProduceUsage(env, 'owner-1', '2026-12'), 1)
+  assert.equal((await consumeProduceQuota(env, 'owner-1', 2, '2026-12')).allowed, true)
+  const blocked = await consumeProduceQuota(env, 'owner-1', 2, '2026-12')
+  assert.equal(blocked.allowed, false)
+  assert.equal(blocked.used, 2)
+  assert.equal((await consumeProduceQuota(env, 'owner-1', 0, '2026-12')).allowed, false)
+  assert.equal(await refundProduceQuota(env, 'owner-1', '2026-12'), 1)
+  assert.equal((await consumeProduceQuota(env, 'owner-1', 2, '2026-12')).allowed, true)
 })
 
 /* -------------------------------------------------------------------------- */

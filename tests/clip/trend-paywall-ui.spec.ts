@@ -54,8 +54,11 @@ function entitlementPayload(state: PlanState, used = 12) {
     canRemix: entitlement.canRemix,
     canRender: entitlement.canRender,
     monthlyAnalyses: limit,
+    monthlyProduces: entitlement.monthlyProduces,
     used: state === 'none' ? 0 : used,
     remaining: state === 'none' ? 0 : Math.max(0, limit - used),
+    produceUsed: 0,
+    produceRemaining: state === 'none' ? 0 : entitlement.monthlyProduces,
     month: '2026-12',
     stored: true,
   }

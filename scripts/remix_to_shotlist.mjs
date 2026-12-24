@@ -47,10 +47,6 @@ function parseTimeRange(range, fallbackStart, fallbackEnd) {
   return { start: Number(match[1]), end: Number(match[2]) };
 }
 
-function formatSeconds(value) {
-  return Number(value).toFixed(2);
-}
-
 /**
  * Split each beat into 2–4 second sub-shots.
  * One LLM call for the whole video keeps the run to a single round trip.
@@ -202,7 +198,7 @@ export async function remixToShotlist({ remix, analysis, product, options = {} }
         beatLabel: beat,
         line: assignLine({ shot, beat, beatVoiceovers, spokenForBeat }),
         scene: visual,
-        prompt: buildImagePrompt({ visual, style, beat, product, brand: asString(analysis?.product_pitch?.brand) }),
+        prompt: buildImagePrompt({ visual, style, beat, product }),
         motion: asString(shot?.motion) || MOTION_BY_ROLE[beat] || '极缓慢向前推进（dolly in）',
       };
     })
@@ -248,7 +244,7 @@ function assignLine({ shot, beat, beatVoiceovers, spokenForBeat }) {
   return text;
 }
 
-function buildImagePrompt({ visual, style, beat, product, brand }) {
+function buildImagePrompt({ visual, style, beat, product }) {
   const productName = asString(product?.name, '');
   const productHint = productName ? `，画面中出现「${productName}」的产品本体` : '';
   const roleHint = BEAT_ROLES.includes(beat) ? `，情绪落在「${beat}」` : '';
@@ -259,12 +255,12 @@ function buildImagePrompt({ visual, style, beat, product, brand }) {
  * Convenience: build the shotlist without touching the network.
  * Used by tests and by the offline preview path.
  */
-export function shotlistFromBeats({ remix, analysis, product, shotSeconds = 3 }) {
+export function shotlistFromBeats({ remix, product, shotSeconds = 3 }) {
   const beats = Array.isArray(remix?.beats) ? remix.beats : [];
   const style = '电影感实拍短剧，浅景深，真实材质，柔和自然光';
   let cursor = 0;
   const shots = [];
-  beats.forEach((beat, beatIndex) => {
+  beats.forEach((beat) => {
     const range = parseTimeRange(beat?.time_range, cursor, cursor + shotSeconds);
     const duration = Math.max(shotSeconds, range.end - range.start);
     const count = Math.max(1, Math.round(duration / shotSeconds));
@@ -285,7 +281,6 @@ export function shotlistFromBeats({ remix, analysis, product, shotSeconds = 3 })
           style,
           beat: asString(beat?.role),
           product,
-          brand: asString(analysis?.product_pitch?.brand),
         }),
         motion: MOTION_BY_ROLE[asString(beat?.role)] || '极缓慢向前推进（dolly in）',
       });

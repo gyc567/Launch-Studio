@@ -558,7 +558,7 @@ export function buildOpenAIMessageContent(prompt, images) {
  *   images（裸 base64） → messages[0].content 里的 image_url 段
  *   响应从 choices[0].message.content 取（不是 ollama 的 response）
  */
-async function callOpenAICompatible({ config, model, prompt, images, options, label }) {
+async function callOpenAICompatible({ config, prompt, images, options, label }) {
   assertOpenAICompatibleConfig(config);
   const opts = options || {};
   const cloudModel = config.llmCloudModel;
@@ -669,7 +669,7 @@ async function callOpenAICompatible({ config, model, prompt, images, options, la
 export async function callOllama({ config, model, prompt, images, options, label }) {
   // provider 分派：openai 走 OpenAI 兼容协议；下面这段 ollama 原逻辑一行未改。
   if (config.llmProvider === LLM_PROVIDER_OPENAI) {
-    return callOpenAICompatible({ config, model, prompt, images, options, label });
+    return callOpenAICompatible({ config, prompt, images, options, label });
   }
   const payload = {
     model,
@@ -803,8 +803,8 @@ async function generateJsonWithRetry({ prompt, config, label, options, parse }) 
           attempt: attempt + 1,
           rawChars: output.length,
           rawHasCategoryKey: /"category"\s*:/.test(output),
-          topCategory: meta && Object.prototype.hasOwnProperty.call(meta, 'category') ? meta.category : undefined,
-          videoMetaCategory: Object.prototype.hasOwnProperty.call(rawMeta, 'category') ? rawMeta.category : undefined,
+          topCategory: meta && Object.hasOwn(meta, 'category') ? meta.category : undefined,
+          videoMetaCategory: Object.hasOwn(rawMeta, 'category') ? rawMeta.category : undefined,
           keys: isPlainObject(meta) ? Object.keys(meta) : [],
           videoMetaKeys: Object.keys(rawMeta),
         };
@@ -1085,6 +1085,8 @@ ${visualNotes}
   },
   "plot_beats": [
     {"role": "立靶子", "time_range": "0.0-${m1}s", "emotion": "主导情绪", "intensity": 7, "copy": "该拍核心文案（转录原话精简，30字内）", "visual": "该拍关键画面"},
+    {"role": "假解决", "time_range": "${m1}-${m2}s", "emotion": "主导情绪", "intensity": 5, "copy": "...", "visual": "..."},
+    {"role": "真问题", "time_range": "${m2}-${m3}s", "emotion": "主导情绪", "intensity": 8, "copy": "...", "visual": "..."},
     {"role": "落点", "time_range": "${m3}-${endSec}s", "emotion": "主导情绪", "intensity": 6, "copy": "...", "visual": "..."}
   ],
   "（plot_beats 一共 4 项，角色依次为 立靶子 / 假解决 / 真问题 / 落点，时间段必须首尾相接覆盖全片）",
@@ -1322,10 +1324,10 @@ export async function analyzeVideo({ input, workRoot, sourceText } = {}, options
     const prompt = buildAnalysisPrompt({ input: url, manifest, visualNotes });
     const parsed = await generateJsonWithRetry({ prompt, config, label: 'analyze' });
     const normalized = normalizeAnalysis(parsed, { input: url, manifest });
-    if (hook && hook.copy_hook) normalized.hook_3s = { ...normalized.hook_3s, ...hook };
+    if (hook?.copy_hook) normalized.hook_3s = { ...normalized.hook_3s, ...hook };
     // 小调用成功则以其为准，失败则保留主调用结果（合并函数内部处理）。
     normalized.closing_copy = mergeClosingCopy(normalized.closing_copy, closing);
-    if (config.categoryDiag) config.categoryDiag.normalized = normalized.video_meta.category;
+    if (config.categoryDiag) config.categoryDiag.normalized = normalized.video_meta?.category;
     config.logger?.(
       `analyze_diag stage=normalized category=${JSON.stringify(normalized.video_meta.category)} `
       + `price_anchor=${JSON.stringify(normalized.closing_copy.price_anchor)}`,
@@ -1737,7 +1739,7 @@ export function estimateBeatTimings(beats, { charsPerSec = 4.5, minBeatSec = 3 }
   return { beats: timed, totalSec: Math.round(cursor * 10) / 10 };
 }
 
-function normalizeRemix(parsed, analysis) {
+function normalizeRemix(parsed) {
   const rawClosing = isPlainObject(parsed.closing) ? parsed.closing : {};
   const beats = Array.isArray(parsed.beats) ? parsed.beats.filter(isPlainObject) : [];
   const byRole = new Map();
@@ -1788,5 +1790,5 @@ export async function remixScript({ analysis, product } = {}, options = {}) {
   const config = resolveConfig(options);
   const prompt = buildRemixPrompt({ analysis, product });
   const parsed = await generateJsonWithRetry({ prompt, config, label: 'remix' });
-  return normalizeRemix(parsed, analysis);
+  return normalizeRemix(parsed);
 }

@@ -46,7 +46,6 @@ const accounts = Object.values(import.meta.glob('./commerce/accounts.ts', { eage
 const marketingApi = Object.values(import.meta.glob('./marketing/waitlist-api.ts', { eager: true }))[0] as { handleWaitlist?: (request: Request, env: Env, url: URL) => Promise<Response> } | undefined
 const marketingSitemap = Object.values(import.meta.glob('./marketing/sitemap.ts', { eager: true }))[0] as { marketingSitemapEntries?: () => SitemapEntry[] } | undefined
 const marketingContent = Object.values(import.meta.glob('./marketing/content.ts', { eager: true }))[0] as { findBlogPost?: (slug: string) => unknown } | undefined
-const encoder = new TextEncoder()
 const cookieName = 'launch_demo'
 const sessionTtl = 60 * 60 * 8
 const previewFiles = new Set(['MEDIA-LICENSE.txt', ...Object.values(assets).map(asset => asset.file)])

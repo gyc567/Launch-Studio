@@ -77,6 +77,9 @@ test('三档价格与额度符合已定方案', () => {
   assert.equal(TREND_PLANS.lite.monthlyAnalyses, 30)
   assert.equal(TREND_PLANS.pro.monthlyAnalyses, 150)
   assert.equal(TREND_PLANS.studio.monthlyAnalyses, 500)
+  assert.equal(TREND_PLANS.lite.monthlyProduces, 0)
+  assert.equal(TREND_PLANS.pro.monthlyProduces, 150)
+  assert.equal(TREND_PLANS.studio.monthlyProduces, 300)
 })
 
 /* -------------------------------------------------------------------------- */

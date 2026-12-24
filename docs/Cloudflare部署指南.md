@@ -63,7 +63,7 @@ node scripts/deploy.mjs \
 - `--apply-migrations`：跑 `commerce/migrations`（`0001_identity` … `0008_consistency_and_hardening`，记录在 `d1_migrations` 表）和 `media/migrations`（仅 media 启用时）。
 - **幂等**：靠 history 表逐条比对，已应用的不重放；**历史顺序对不上会直接报错停止**，不会半截应用。
 
-> ⚠️ **根目录 `migrations/`（`0001`–`0006`，含 `0006_trend_grants.sql` 的 `starter_manual_grants` 表）不在 `--apply-migrations` 里。**
+> ⚠️ **根目录 `migrations/`（`0001`–`0007`，含 `0006_trend_grants.sql` 的 `starter_manual_grants` 表和 `0007_trend_produce_usage.sql` 的出片用量列）不在 `--apply-migrations` 里。**
 > `src/trend/store.ts` 的 `ensureSchema()` 只自建 analyses / products / usage / feed 表，**不建 `starter_manual_grants`**。
 > 要做人工收款，必须**单独**跑（用独立 history 表，避免和 commerce 的 `d1_migrations` 冲突）：
 >
@@ -176,7 +176,7 @@ DEMO_MODE === 'false'
 - `refs` 的 ref 匹配 `/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/`
 - `display` 只能是 `en | zh | ja | ko | de | fr | es | pt` 这 8 种
 
-三档 SKU 名 `trend_lite` / `trend_pro` / `trend_studio` 是 `trendPlanIdFromSku` 的**硬约定**（正则匹配），改名会导致档位识别失败。额度 30 / 150 / 500 条。
+三档 SKU 名 `trend_lite` / `trend_pro` / `trend_studio` 是 `trendPlanIdFromSku` 的**硬约定**（正则匹配），改名会导致档位识别失败。拆解额度 30 / 150 / 500 条；出片额度 0 / 150 / 300 条。
 
 ```json
 {
@@ -320,7 +320,7 @@ node scripts/grant_subscription.mjs --expire    # 回收已到期的
 | 配音 | 云 TTS | 0–0.05 元 |
 | **合计** | | **≈ 0.63 元/条** |
 
-按这个单价：99 档 30 条成本约 19 元（健康）；199 档 150 条约 95 元（薄）；**299 档 500 条约 315 元，售价 299 元，必亏**。额度暂保持 30/150/500，这条风险已知、待复查。
+按这个单价：99 档 30 条成本约 19 元（健康）；199 档 150 条约 95 元（薄）。299 档拆解仍是 500 条，出片单独封顶 300 条，满额成本大约 195 元，售价 299 元。
 
 **C 路当前差距（诚实说明）**：
 

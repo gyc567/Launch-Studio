@@ -342,7 +342,7 @@ export function planBeatSegments(
   let picked = [...groups].sort((a, b) => b.score - a.score).slice(0, Math.max(1, wanted))
 
   // 扩展到可用时长（优先往更空的一侧扩）
-  picked = picked.map(seg => expandSegment(seg, groups, cues, usableMin, durationSec))
+  picked = picked.map(seg => expandSegment(seg, groups, usableMin, durationSec))
 
   // 去重叠：按时间排序，后面的段起点被压到前一段终点；压完太短就丢弃
   picked.sort((a, b) => a.start - b.start)
@@ -385,9 +385,9 @@ function mergeSegments(a: BeatSegment, b: BeatSegment): BeatSegment {
 /** 在节拍最多的那一段内部，按节拍边界再切一刀（凑够条数） */
 function splitRichestGroup(
   groups: BeatSegment[],
-  beats: Beat[],
+  _beats: Beat[],
   cues: BeatCue[],
-  wanted: number,
+  _wanted: number,
   minSec = 0,
 ): BeatSegment[] | null {
   let target: BeatSegment | null = null
@@ -439,7 +439,6 @@ function splitRichestGroup(
 function expandSegment(
   seg: BeatSegment,
   all: BeatSegment[],
-  cues: BeatCue[],
   minSec: number,
   durationSec: number,
 ): BeatSegment {
